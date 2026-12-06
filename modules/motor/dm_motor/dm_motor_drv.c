@@ -21,6 +21,9 @@
  * 偏移量，再发送末字节为 0xFC 的八字节特殊帧。未知模式不会发送帧。
  */
 void dm_motor_enable(STM32CAN_t *hcan, motor_t *motor) {
+  if ((hcan == NULL) || (motor == NULL)) {
+    return;
+  }
   switch (motor->ctrl.mode) {
   case mit_mode:
     enable_motor_mode(hcan, motor->id, MIT_MODE);
@@ -48,6 +51,9 @@ void dm_motor_enable(STM32CAN_t *hcan, motor_t *motor) {
  * MIT 增益目标，避免再次使能时沿用旧命令。
  */
 void dm_motor_disable(STM32CAN_t *hcan, motor_t *motor) {
+  if ((hcan == NULL) || (motor == NULL)) {
+    return;
+  }
   switch (motor->ctrl.mode) {
   case mit_mode:
     disable_motor_mode(hcan, motor->id, MIT_MODE);
@@ -76,6 +82,9 @@ void dm_motor_disable(STM32CAN_t *hcan, motor_t *motor) {
  * 进入本函数前完成目标限幅；本函数只按协议量化或重排字节。
  */
 void dm_motor_ctrl_send(STM32CAN_t *hcan, motor_t *motor) {
+  if ((hcan == NULL) || (motor == NULL)) {
+    return;
+  }
   switch (motor->ctrl.mode) {
   case mit_mode:
 
@@ -102,6 +111,9 @@ void dm_motor_ctrl_send(STM32CAN_t *hcan, motor_t *motor) {
  * 仅修改本地 motor->ctrl，不改变控制模式，也不会自动发送清零后的控制帧。
  */
 void dm_motor_clear_para(motor_t *motor) {
+  if (motor == NULL) {
+    return;
+  }
   motor->ctrl.kd_set = 0;
   motor->ctrl.kp_set = 0;
   motor->ctrl.pos_set = 0;
@@ -118,6 +130,9 @@ void dm_motor_clear_para(motor_t *motor) {
  * 特殊帧末字节为 0xFB；未知控制模式不会发送帧。
  */
 void dm_motor_clear_err(STM32CAN_t *hcan, motor_t *motor) {
+  if ((hcan == NULL) || (motor == NULL)) {
+    return;
+  }
   switch (motor->ctrl.mode) {
   case mit_mode:
     clear_err(hcan, motor->id, MIT_MODE);
@@ -150,6 +165,9 @@ void dm_motor_clear_err(STM32CAN_t *hcan, motor_t *motor) {
  * 三个量化值按 motor->tmp 中配置的对称范围还原为浮点物理量。
  */
 void dm_motor_fbdata(motor_t *motor, const uint8_t *rx_data) {
+  if ((motor == NULL) || (rx_data == NULL)) {
+    return;
+  }
   motor->para.id = (rx_data[0]) & 0x0F;
   motor->para.state = (rx_data[0]) >> 4;
   motor->para.p_int = (rx_data[1] << 8) | rx_data[2];
@@ -280,15 +298,21 @@ void clear_err(STM32CAN_t *hcan, uint16_t motor_id, uint16_t mode_id) {
  */
 void mit_ctrl(STM32CAN_t *hcan, motor_t *motor, uint16_t motor_id, float pos,
               float vel, float kp, float kd, float tor) {
+  if ((hcan == NULL) || (motor == NULL)) {
+    return;
+  }
   uint8_t data[8];
   uint16_t pos_tmp, vel_tmp, kp_tmp, kd_tmp, tor_tmp;
   uint16_t id = motor_id + MIT_MODE;
 
-  pos_tmp = float_to_uint(pos, -motor->tmp.PMAX, motor->tmp.PMAX, 16);
-  vel_tmp = float_to_uint(vel, -motor->tmp.VMAX, motor->tmp.VMAX, 12);
-  tor_tmp = float_to_uint(tor, -motor->tmp.TMAX, motor->tmp.TMAX, 12);
-  kp_tmp = float_to_uint(kp, KP_MIN, KP_MAX, 12);
-  kd_tmp = float_to_uint(kd, KD_MIN, KD_MAX, 12);
+  pos_tmp = (uint16_t)(float_to_uint(pos, -motor->tmp.PMAX, motor->tmp.PMAX, 16) &
+                       0xFFFFU);
+  vel_tmp = (uint16_t)(float_to_uint(vel, -motor->tmp.VMAX, motor->tmp.VMAX, 12) &
+                       0x0FFFU);
+  tor_tmp = (uint16_t)(float_to_uint(tor, -motor->tmp.TMAX, motor->tmp.TMAX, 12) &
+                       0x0FFFU);
+  kp_tmp = (uint16_t)(float_to_uint(kp, KP_MIN, KP_MAX, 12) & 0x0FFFU);
+  kd_tmp = (uint16_t)(float_to_uint(kd, KD_MIN, KD_MAX, 12) & 0x0FFFU);
 
   data[0] = (pos_tmp >> 8);
   data[1] = pos_tmp;
@@ -375,12 +399,29 @@ void spd_ctrl(STM32CAN_t *hcan, uint16_t motor_id, float vel) {
 
 void psi_ctrl(STM32CAN_t *hcan, uint16_t motor_id, float pos, float vel,
               float cur) {
+  if (hcan == NULL) {
+    return;
+  }
   uint16_t id;
   uint8_t *pbuf, *vbuf, *ibuf;
   uint8_t data[8];
 
-  uint16_t u16_vel = vel * 100;
-  uint16_t u16_cur = cur * 10000;
+  float vel_scaled = isfinite(vel) ? (vel * 100.0f) : 0.0f;
+  if (vel_scaled < 0.0f) {
+    vel_scaled = 0.0f;
+  } else if (vel_scaled > 65535.0f) {
+    vel_scaled = 65535.0f;
+  }
+
+  float cur_scaled = isfinite(cur) ? (cur * 10000.0f) : 0.0f;
+  if (cur_scaled < 0.0f) {
+    cur_scaled = 0.0f;
+  } else if (cur_scaled > 65535.0f) {
+    cur_scaled = 65535.0f;
+  }
+
+  uint16_t u16_vel = (uint16_t)vel_scaled;
+  uint16_t u16_cur = (uint16_t)cur_scaled;
 
   id = motor_id + PSI_MODE;
   pbuf = (uint8_t *)&pos;
@@ -443,13 +484,13 @@ void read_motor_ctrl_fbdata(STM32CAN_t *hcan, uint16_t id) {
  * @param d2 写入值的次高字节。
  * @param d3 写入值的最高有效字节。
  *
- * 命令统一发送到 0x7FF，数据区为 {ID低4位, ID次低4位, 0x55, rid, d0～d3}。
- * 这里的 ID 拆分方式是当前写寄存器协议实现，与读取命令使用的低8位/高3位形式不同。
+ * 命令统一发送到 0x7FF，数据区为 {ID低8位, ID高3位, 0x55, rid, d0～d3}，
+ * 与读取/保存寄存器命令保持一致的 11 bit 标准帧 ID 拆分格式。
  */
 void write_motor_data(STM32CAN_t *hcan, uint16_t id, uint8_t rid, uint8_t d0,
                       uint8_t d1, uint8_t d2, uint8_t d3) {
-  uint8_t can_id_l = id & 0x0F;
-  uint8_t can_id_h = (id >> 4) & 0x0F;
+  uint8_t can_id_l = (uint8_t)(id & 0xFFU);
+  uint8_t can_id_h = (uint8_t)((id >> 8U) & 0x07U);
 
   uint8_t data[8] = {can_id_l, can_id_h, 0x55, rid, d0, d1, d2, d3};
   (void)STM32CAN_Send(hcan, 0x7FFU, data, 8U);

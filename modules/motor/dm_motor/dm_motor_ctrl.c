@@ -48,6 +48,7 @@ static void dm_motor_store_param_snapshot(motor_num motor_index,
                                           const uint8_t *rx_data) {
   memcpy(dm_motor_param_snapshots[motor_index].data, rx_data,
          BSP_CAN_DATA_SIZE);
+  __asm__ volatile("" ::: "memory");
   dm_motor_param_snapshots[motor_index].pending = true;
 }
 
@@ -90,22 +91,28 @@ static bool dm_motor_take_param_snapshot(motor_t *target, uint8_t *rx_data) {
  * @param motor_index 目标电机在全局数组中的索引。
  * @param rx_data 长度为 BSP_CAN_DATA_SIZE 的接收数据区。
  *
- * 所有帧先经过实时反馈解码；当 byte2 为寄存器读取命令字 0x33 时，再保存一份参数
- * 快照，避免在中断中运行较长的参数状态机。
+ * 寄存器读取响应帧（byte0/1 匹配电机 CAN ID 且 byte2 == 0x33）仅存入参数快照，
+ * 不走实时反馈解码，避免污染 motor->para；其余帧作为实时反馈解码。
  */
 static void dm_motor_dispatch_feedback(motor_num motor_index,
                                        const uint8_t *rx_data) {
   ASSERT(motor_index < num);
   ASSERT(rx_data != NULL);
 
-  if (rx_data == NULL) {
+  if ((motor_index >= num) || (rx_data == NULL)) {
     return;
   }
 
-  dm_motor_fbdata(&motor[motor_index], rx_data);
-  if (rx_data[2] == 0x33) {
+  motor_t *target = &motor[motor_index];
+  const uint8_t expected_id_l = (uint8_t)(target->id & 0xFFU);
+  const uint8_t expected_id_h = (uint8_t)((target->id >> 8U) & 0x07U);
+  if ((rx_data[2] == 0x33U) && (rx_data[0] == expected_id_l) &&
+      (rx_data[1] == expected_id_h)) {
     dm_motor_store_param_snapshot(motor_index, rx_data);
+    return;
   }
+
+  dm_motor_fbdata(target, rx_data);
 }
 
 /**
@@ -383,9 +390,27 @@ void read_all_motor_data(STM32CAN_t *hcan, motor_t *motor) {
  * 每个已知寄存器处理完成后，把 read_flag 设置为下一轮询状态；寄存器 81 完成后
  * 清零 read_flag。未知寄存器编号不会修改参数，也不会推进状态。
  */
+static uint8_t dm_motor_expected_rid(uint8_t read_flag) {
+  if ((read_flag >= 1U) && (read_flag <= 37U)) {
+    return (uint8_t)(read_flag - 1U);
+  }
+  if ((read_flag >= 38U) && (read_flag <= 43U)) {
+    return (uint8_t)(read_flag + 12U);
+  }
+  if ((read_flag >= 44U) && (read_flag <= 45U)) {
+    return (uint8_t)(read_flag + 36U);
+  }
+  return 0xFFU;
+}
+
 void receive_motor_data(motor_t *motor, const uint8_t *data) {
-  if (motor->tmp.read_flag == 0)
+  if ((motor == NULL) || (data == NULL) || (motor->tmp.read_flag == 0U))
     return;
+
+  const uint8_t expected_rid = dm_motor_expected_rid(motor->tmp.read_flag);
+  if ((expected_rid == 0xFFU) || (data[3] != expected_rid)) {
+    return;
+  }
 
   float_type_u y;
 
@@ -696,27 +721,12 @@ void dm_can1_rx_callback(STM32CAN_t *hcan,
     return;
   }
 
-  switch (frame->id_) {
-  case 0x20:
-    dm_motor_dispatch_feedback(Motor1, frame->data_);
-    break;
-  case 0x21:
-    dm_motor_dispatch_feedback(Motor2, frame->data_);
-    break;
-  case 0x22:
-    dm_motor_dispatch_feedback(Motor3, frame->data_);
-    break;
-  case 0x23:
-    dm_motor_dispatch_feedback(Motor4, frame->data_);
-    break;
-  case 0x24:
-    dm_motor_dispatch_feedback(Motor5, frame->data_);
-    break;
-  case 0x25:
-    dm_motor_dispatch_feedback(Motor6, frame->data_);
-    break;
-  default:
-    break;
+  for (motor_num index = Motor1; index < num;
+       index = (motor_num)(index + 1)) {
+    if ((motor[index].mst_id != 0U) && (frame->id_ == motor[index].mst_id)) {
+      dm_motor_dispatch_feedback(index, frame->data_);
+      break;
+    }
   }
 }
 

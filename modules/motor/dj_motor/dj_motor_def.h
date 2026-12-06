@@ -12,10 +12,12 @@
  * | --- | ---: | ---: | ---: | ---: |
  * | M3508 / M2006 | 1–4 | 0x200 + ID | 0x200 | ID - 1 |
  * | M3508 / M2006 | 5–8 | 0x200 + ID | 0x1FF | ID - 5 |
- * | GM6020 | 1–4 | 0x204 + ID | 0x1FF | ID - 1 |
- * | GM6020 | 5–7 | 0x204 + ID | 0x2FF | ID - 5 |
+ * | GM6020（电压） | 1–4 | 0x204 + ID | 0x1FF | ID - 1 |
+ * | GM6020（电压） | 5–7 | 0x204 + ID | 0x2FF | ID - 5 |
+ * | GM6020（电流） | 1–4 | 0x204 + ID | 0x1FE | ID - 1 |
+ * | GM6020（电流） | 5–7 | 0x204 + ID | 0x2FE | ID - 5 |
  *
- * GM6020 无设备 ID 8；其控制量为电压原始指令，限幅 ±30000，勿按”电流”理解。
+ * GM6020 无设备 ID 8；电压控制限幅 ±30000（0x1FF/0x2FF），新固件电流控制限幅 ±16384（0x1FE/0x2FE）。
  *
  * ## 发送语义（写齐再发）
  *
@@ -50,8 +52,10 @@
 #define DJ_MOTOR_M2006_LIMIT (10000)
 /** GM6020 电压原始指令绝对值限幅 */
 #define DJ_MOTOR_GM6020_LIMIT (30000)
-/** M3508 减速比（转子转速 → 输出轴） */
-#define DJ_MOTOR_M3508_REDUCTION_RATIO (19.0f)
+/** GM6020 新固件电流原始指令绝对值限幅（对应 ±3A） */
+#define DJ_MOTOR_GM6020_CURRENT_LIMIT (16384)
+/** M3508 减速比（转子转速 → 输出轴，官方行星减速箱为 3591/187 ≈ 19.2032） */
+#define DJ_MOTOR_M3508_REDUCTION_RATIO (3591.0f / 187.0f)
 /** M2006 减速比 */
 #define DJ_MOTOR_M2006_REDUCTION_RATIO (36.0f)
 /** GM6020 视为直驱，减速比为 1 */
@@ -64,9 +68,10 @@
  * 型号决定：合法设备 ID 范围、反馈/控制帧路由、指令限幅，以及转速换算用的减速比。
  */
 typedef enum {
-  DJ_MOTOR_M3508 = 0, /**< 3508 电机 + C620 电调，电流控制 */
-  DJ_MOTOR_M2006,     /**< 2006 电机 + C610 电调，电流控制 */
-  DJ_MOTOR_GM6020     /**< 6020 电机，电压控制（无 ID8） */
+  DJ_MOTOR_M3508 = 0,     /**< 3508 电机 + C620 电调，电流控制 */
+  DJ_MOTOR_M2006,         /**< 2006 电机 + C610 电调，电流控制 */
+  DJ_MOTOR_GM6020,        /**< 6020 电机，电压控制（0x1FF/0x2FF，无 ID8） */
+  DJ_MOTOR_GM6020_CURRENT /**< 6020 电机，新固件电流控制（0x1FE/0x2FE，无 ID8） */
 } dj_motor_type_e;
 
 /**
@@ -77,10 +82,10 @@ typedef enum {
  */
 typedef enum {
   DJ_MOTOR_GROUP_200 = 0x200, /**< M3508/M2006 设备 ID 1–4 */
-  DJ_MOTOR_GROUP_1FE = 0x1FE, /**< 扩展控制组 */
-  DJ_MOTOR_GROUP_1FF = 0x1FF, /**< M3508/M2006 ID 5–8，或 GM6020 ID 1–4 */
-  DJ_MOTOR_GROUP_2FE = 0x2FE, /**< 扩展控制组 */
-  DJ_MOTOR_GROUP_2FF = 0x2FF  /**< GM6020 设备 ID 5–7 */
+  DJ_MOTOR_GROUP_1FE = 0x1FE, /**< GM6020 电流控制 设备 ID 1–4 */
+  DJ_MOTOR_GROUP_1FF = 0x1FF, /**< M3508/M2006 ID 5–8，或 GM6020 电压控制 ID 1–4 */
+  DJ_MOTOR_GROUP_2FE = 0x2FE, /**< GM6020 电流控制 设备 ID 5–7 */
+  DJ_MOTOR_GROUP_2FF = 0x2FF  /**< GM6020 电压控制 设备 ID 5–7 */
 } dj_motor_group_e;
 
 /**
