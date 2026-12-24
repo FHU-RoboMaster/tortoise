@@ -1,0 +1,38 @@
+{
+    // ===== 换工程时改这三项 =====
+    "xrdap.elf": "build/Debug/duo_steer.elf",
+    "xrdap.target": "target/stm32h7x.cfg",
+    "xrdap.preset": "Debug",
+
+    // ===== 工具路径：换电脑时改 =====
+    "xrdap.toolPath": "E:/XR-DAP-S2/xrdap.exe",
+    "cortex-debug.openocdPath": "D:/xpack-openocd-0.12.0-7-win32-x64 (1)/xpack-openocd-0.12.0-7/bin/openocd.exe",
+    "cortex-debug.openocdScripts": "D:/xpack-openocd-0.12.0-7-win32-x64 (1)/xpack-openocd-0.12.0-7/openocd/scripts",
+    "cortex-debug.armToolchainPath": "C:/Users/Administrator/AppData/Local/stm32cube/bundles/gnu-tools-for-stm32/13.3.1+st.9/bin",
+    "cortex-debug.armGdbPath": "C:/Users/Administrator/AppData/Local/stm32cube/bundles/gnu-gdb-for-stm32/14.3.1+st.2/bin/arm-none-eabi-gdb.exe",
+    "cortex-debug.jlinkServerPath": "C:/Users/Administrator/AppData/Local/stm32cube/bundles/jlink-gdbserver/9.24.0+st.1/bin/JLinkGDBServerCL.exe",
+    "emberprobe.openocdPath": "D:/xpack-openocd-0.12.0-7-win32-x64 (1)/xpack-openocd-0.12.0-7/bin/openocd.exe",
+    "emberprobe.gdbPath": "C:/Users/Administrator/AppData/Local/stm32cube/bundles/gnu-gdb-for-stm32/14.3.1+st.2/bin/arm-none-eabi-gdb.exe",
+    "emberprobe.armToolchainPath": "C:/Users/Administrator/AppData/Local/stm32cube/bundles/gnu-tools-for-stm32/13.3.1+st.9/bin",
+
+    // ===== CMake / STM32Cube =====
+    "cmake.cmakePath": "cube-cmake",
+    "cmake.configureArgs": [
+        "-DCMAKE_COMMAND=cube-cmake"
+    ],
+    "cmake.preferredGenerators": [
+        "Ninja"
+    ],
+    "stm32cube-ide-clangd.path": "cube",
+    "stm32cube-ide-clangd.arguments": [
+        "starm-clangd",
+        "--query-driver=${env:CUBE_BUNDLE_PATH}/gnu-tools-for-stm32/13.3.1+st.9/bin/arm-none-eabi-gcc*",
+        "--query-driver=${env:CUBE_BUNDLE_PATH}/gnu-tools-for-stm32/13.3.1+st.9/bin/arm-none-eabi-g++*"
+    ],
+
+    // ===== EmberProbe =====
+    "emberprobe.sampleFrequencyHz": 200,
+    "emberprobe.transport": "swd",
+    "emberprobe.adapterSpeedKhz": 2000,
+    "emberprobe.cmsisDapQuirk": "enable"
+}

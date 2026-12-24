@@ -1,0 +1,65 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            // EmberProbe：侧栏“选择调试器”选 cmsis-dap-tcp.cfg 后即可无线烧录/调试
+            "name": "EmberProbe: XR-DAP 调试/烧录",
+            "type": "emberprobe",
+            "request": "launch",
+            "runToEntryPoint": "main",
+            "preLaunchTask": "Build Debug Firmware"
+        },
+        {
+            // XR-DAP 无线探针（优先 Wi-Fi，否则 USB）：OpenOCD + CMSIS-DAP
+            "name": "XR-DAP 调试/烧录 (WiFi)",
+            "type": "cortex-debug",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/${config:xrdap.elf}",
+            "servertype": "openocd",
+            "serverpath": "${config:cortex-debug.openocdPath}",
+            "searchDir": [
+                "${config:cortex-debug.openocdScripts}"
+            ],
+            "configFiles": [
+                "${workspaceFolder}/.vscode/xrdap.cfg",
+                "${config:xrdap.target}"
+            ],
+            "gdbPath": "${config:cortex-debug.armGdbPath}",
+            "runToEntryPoint": "main",
+            "showDevDebugOutput": "none",
+            "openOCDLaunchCommands": [
+                "adapter speed 2000"
+            ],
+            "liveWatch": {
+                "enabled": true,
+                "samplesPerSecond": 4
+            },
+            "preLaunchTask": "XR-DAP: Prepare Debug"
+        },
+        {
+            // J-Link：烧录并调试（本机 STM32Cube 工具链路径）
+            "name": "J-Link 调试/烧录 (STM32H723VGT6)",
+            "type": "cortex-debug",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/${config:xrdap.elf}",
+            "servertype": "jlink",
+            "device": "STM32H723VG",
+            "interface": "swd",
+            "serverpath": "${config:cortex-debug.jlinkServerPath}",
+            "serverArgs": [
+                "-speed",
+                "4000"
+            ],
+            "gdbPath": "${config:cortex-debug.armGdbPath}",
+            "runToEntryPoint": "main",
+            "showDevDebugOutput": "none",
+            "liveWatch": {
+                "enabled": true,
+                "samplesPerSecond": 4
+            },
+            "preLaunchTask": "Build Debug Firmware"
+        }
+    ]
+}

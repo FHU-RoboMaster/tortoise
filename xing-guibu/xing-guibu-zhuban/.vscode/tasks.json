@@ -1,0 +1,74 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build Debug Firmware",
+            "type": "process",
+            "command": "cmake",
+            "args": [
+                "--build",
+                "--preset",
+                "${config:xrdap.preset}"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            // 从 xrdap list 自动识别 Wi-Fi 探针地址（否则回退 USB），重写 .vscode/xrdap.cfg
+            "label": "XR-DAP: Select Link",
+            "type": "process",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/xrdap-select.ps1",
+                "-Xrdap",
+                "${config:xrdap.toolPath}"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "XR-DAP: Prepare Debug",
+            "dependsOn": [
+                "Build Debug Firmware",
+                "XR-DAP: Select Link"
+            ],
+            "dependsOrder": "sequence",
+            "problemMatcher": []
+        },
+        {
+            // 经 Wi-Fi/USB 用 OpenOCD 烧录并校验；xrdap.cfg 中已启用 cmsis-dap quirk
+            "label": "Flash: XR-DAP",
+            "type": "process",
+            "command": "${config:cortex-debug.openocdPath}",
+            "args": [
+                "-f",
+                "${workspaceFolder}/.vscode/xrdap.cfg",
+                "-f",
+                "${config:xrdap.target}",
+                "-c",
+                "adapter speed 2000",
+                "-c",
+                "program ${workspaceFolder}/${config:xrdap.elf} verify reset exit"
+            ],
+            "dependsOn": [
+                "XR-DAP: Prepare Debug"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        }
+    ]
+}
