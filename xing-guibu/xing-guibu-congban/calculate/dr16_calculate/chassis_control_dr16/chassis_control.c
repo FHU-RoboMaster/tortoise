@@ -1,177 +1,11 @@
 /**
  * @file chassis_control.c
- * @brief 底盘控制实现（DR16 遥控器，双板角色区分）。
- *
- * 主板：根据遥控器生成 (vx, vy, wz)，由 board_comm 下发给从板。
- * 从板：读取主板指令，完成麦克纳姆速度逆解、四路 M3508 速度闭环和跟随。
+ * @brief 从板底盘控制实现（DR16 遥控器经 CAN3 下发 -> 四路 M3508 速度闭环与跟随）。
  */
 #include "chassis_control.h"
 
 #include <math.h>
 #include <stdbool.h>
-
-#include "FreeRTOS.h"
-#include "task.h"
-
-#ifdef BOARD_IS_MAIN
-#include "board_comm.h"
-#include "bsp_log.h"
-#include "dr16.h"
-#include "gimbal_control.h"
-#include "main.h"
-
-extern DR16_t *dr16;
-
-/* 底盘速度映射与跟随参数（M3508 转子 RPM 量纲）。 */
-#define CHASSIS_LINEAR_SPEED (3000.0f)
-#define CHASSIS_SPIN_SPEED (3000.0f)
-
-static chassis_control_command_t chassis_command;
-static bool chassis_armed;
-static bool chassis_follow;
-static bool chassis_spin;
-static bool link_prev;
-static bool rc_online_prev;
-static bool rc_finite_prev;
-static uint8_t last_left_mode = 0xFFU;
-
-void chassis_control_init(void) {
-  taskENTER_CRITICAL();
-  chassis_command.vx = 0.0f;
-  chassis_command.vy = 0.0f;
-  chassis_command.wz = 0.0f;
-  chassis_armed = false;
-  chassis_follow = false;
-  chassis_spin = false;
-  taskEXIT_CRITICAL();
-  link_prev = false;
-  rc_online_prev = false;
-  rc_finite_prev = false;
-  last_left_mode = 0xFFU;
-}
-
-void chassis_speed_pid_init(void) {
-  /* 主板只生成速度指令，不在本板运行底盘速度环。 */
-}
-
-void Chassis_Mode(void) {
-  const uint32_t now = HAL_GetTick();
-
-  board_comm_status_t peer = {0};
-  const bool link = board_comm_get_status(now, &peer);
-  if (link != link_prev) {
-    if (link) {
-      LOG_INFO("底盘计算", "CAN3 链路恢复");
-    } else {
-      LOG_WARN("底盘计算", "CAN3 链路丢失");
-    }
-    link_prev = link;
-  }
-
-  const bool rc_raw = (dr16 != NULL) && dr16->online_;
-  const bool rc_finite = DR16_CommandValid(dr16);
-  if (rc_raw != rc_online_prev) {
-    if (rc_raw) {
-      LOG_INFO("底盘计算", "遥控器在线");
-    } else {
-      LOG_WARN("底盘计算", "遥控器离线");
-    }
-    rc_online_prev = rc_raw;
-    rc_finite_prev = rc_raw;
-  }
-  if (rc_raw && (rc_finite != rc_finite_prev)) {
-    if (rc_finite) {
-      LOG_INFO("底盘计算", "遥控器通道恢复有限值");
-    } else {
-      LOG_ERROR("底盘计算", "遥控器通道存在非有限值");
-    }
-    rc_finite_prev = rc_finite;
-  }
-  const bool rc_ok = rc_finite;
-
-  bool left_mid = false;
-  bool left_down = false;
-  if (rc_ok) {
-    uint8_t left_mode = 4U;
-    if (dr16->dr16_cmd.sw_l == CMD_SW_UP) {
-      left_mode = (uint8_t)CMD_SW_UP;
-    } else if (dr16->dr16_cmd.sw_l == CMD_SW_MID) {
-      left_mode = (uint8_t)CMD_SW_MID;
-    } else if (dr16->dr16_cmd.sw_l == CMD_SW_DOWN) {
-      left_mode = (uint8_t)CMD_SW_DOWN;
-    }
-    if (left_mode != last_left_mode) {
-      if (left_mode == (uint8_t)CMD_SW_UP) {
-        LOG_INFO("底盘计算", "左开关全停");
-      } else if (left_mode == (uint8_t)CMD_SW_MID) {
-        LOG_INFO("底盘计算", "进入跟随模式");
-      } else if (left_mode == (uint8_t)CMD_SW_DOWN) {
-        LOG_INFO("底盘计算", "进入小陀螺模式");
-      } else {
-        LOG_WARN("底盘计算", "左开关档位非法，底盘停止");
-      }
-      last_left_mode = left_mode;
-    }
-    left_mid = dr16->dr16_cmd.sw_l == CMD_SW_MID;
-    left_down = dr16->dr16_cmd.sw_l == CMD_SW_DOWN;
-  }
-  const bool armed = left_mid || left_down;
-  /* 折叠/收车时序进行中：停固定自转、强制跟随，用跟随把 YAW 回正再收云台；
-   * 回正/过洞期间仍允许按左摇杆平移（边转边平移）。展开直立后自动恢复。 */
-  const bool fold_seq = gimbal_control_fold_seq_active();
-  const bool follow = fold_seq ? true : left_mid;
-  const bool spin = left_down && !fold_seq;
-
-  float vx = 0.0f;
-  float vy = 0.0f;
-  float wz = 0.0f;
-  if (armed && link) {
-    vx = -dr16->dr16_cmd.ch.l.y * CHASSIS_LINEAR_SPEED;
-    vy = -dr16->dr16_cmd.ch.l.x * CHASSIS_LINEAR_SPEED;
-    wz = spin ? CHASSIS_SPIN_SPEED : 0.0f;
-  }
-
-  taskENTER_CRITICAL();
-  chassis_command.vx = vx;
-  chassis_command.vy = vy;
-  chassis_command.wz = wz;
-  chassis_armed = armed;
-  chassis_follow = follow;
-  chassis_spin = spin;
-  taskEXIT_CRITICAL();
-}
-
-void chassis_control_get_command(chassis_control_command_t *command) {
-  if (command == NULL) {
-    return;
-  }
-  taskENTER_CRITICAL();
-  *command = chassis_command;
-  taskEXIT_CRITICAL();
-}
-
-bool chassis_control_is_armed(void) {
-  taskENTER_CRITICAL();
-  const bool armed = chassis_armed;
-  taskEXIT_CRITICAL();
-  return armed;
-}
-
-bool chassis_control_is_follow(void) {
-  taskENTER_CRITICAL();
-  const bool follow = chassis_follow;
-  taskEXIT_CRITICAL();
-  return follow;
-}
-
-bool chassis_control_is_spin(void) {
-  taskENTER_CRITICAL();
-  const bool spin = chassis_spin;
-  taskEXIT_CRITICAL();
-  return spin;
-}
-
-#else /* BOARD_IS_SLAVE */
 
 #include "board_comm.h"
 #include "bsp_log.h"
@@ -184,7 +18,8 @@ bool chassis_control_is_spin(void) {
 #include "pid_device.h"
 #include "pid_location.h"
 
-/* 跟随：YAW 零点使用预设值，本地编码器外环 + 本地电机速度阻尼 + 主板 yaw_rate 前馈。 */
+/* 跟随：YAW 零点使用预设值，本地编码器外环 + 本地电机速度阻尼 + 主板 yaw_rate 前馈。
+ * 极性 CHASSIS_FOLLOW_SIGN 暂保留原值，待装车后实测标定。 */
 #define CHASSIS_MOTOR_TIMEOUT_MS (20U)
 #define CHASSIS_FOLLOW_KP (1200.0f)
 #define CHASSIS_FOLLOW_KD (30.0f)
@@ -194,7 +29,7 @@ bool chassis_control_is_spin(void) {
 #define CHASSIS_FOLLOW_DEADBAND (0.01f)
 #define CHASSIS_FOLLOW_SOFT (0.05f)
 
-/* 小陀螺：四轮逻辑轮速平均值闭环（WH 同思路），command.wz 作前馈/目标。 */
+/* 小陀螺：四轮逻辑轮速平均值闭环，command.wz 作前馈/目标。 */
 #define CHASSIS_SPIN_PID_KP (5.0f)
 #define CHASSIS_SPIN_PID_KI (0.5f)
 #define CHASSIS_SPIN_PID_KD (0.0f)
@@ -249,21 +84,21 @@ void chassis_speed_pid_init(void) {
   }
 
   PIDInit(&spin_pid, CHASSIS_SPIN_PID_KP, CHASSIS_SPIN_PID_KI,
-          CHASSIS_SPIN_PID_KD, CHASSIS_SPIN_PID_MAX,
-          CHASSIS_SPIN_PID_IMAX, 0.0f,
-          PID_Integral_Limit | PID_OutputFilter,
-          0.0f, 0.0f, 0.002f, 0.0f);
+          CHASSIS_SPIN_PID_KD, CHASSIS_SPIN_PID_MAX, CHASSIS_SPIN_PID_IMAX,
+          0.0f, PID_Integral_Limit | PID_OutputFilter, 0.0f, 0.0f, 0.002f,
+          0.0f);
 }
 
-/* 跟随项：本地 YAW 编码器外环 + 本地 YAW 电机速度阻尼 + 主板 yaw_rate 前馈。 */
-static float chassis_follow_compute(const board_comm_command_t *command) {
+/* 跟随项：本地 YAW 编码器外环 + 本地 YAW 电机速度阻尼 + 可选主板 yaw_rate 前馈。 */
+static float chassis_follow_compute(const board_comm_command_t *command,
+                                    bool allow_yaw_rate_ff) {
   float yaw_angle = 0.0f;
   if (!gimbal_control_get_yaw_angle_rad(&yaw_angle) || !isfinite(yaw_angle)) {
     return 0.0f;
   }
 
-  const float err =
-      (fabsf(yaw_angle) < CHASSIS_FOLLOW_DEADBAND) ? 0.0f : yaw_angle;
+  const float abs_angle = fabsf(yaw_angle);
+  const float err = (abs_angle < CHASSIS_FOLLOW_DEADBAND) ? 0.0f : yaw_angle;
 
   float damp = 0.0f;
   float yaw_vel = 0.0f;
@@ -271,14 +106,17 @@ static float chassis_follow_compute(const board_comm_command_t *command) {
     damp = -CHASSIS_FOLLOW_KD * yaw_vel;
   }
 
-  float out = CHASSIS_FOLLOW_SIGN *
-              (CHASSIS_FOLLOW_KP * err +
-               CHASSIS_FOLLOW_KFF * command->yaw_rate + damp);
+  const float yaw_ff =
+      (allow_yaw_rate_ff && isfinite(command->yaw_rate))
+          ? (CHASSIS_FOLLOW_KFF * command->yaw_rate)
+          : 0.0f;
+
+  float out = CHASSIS_FOLLOW_SIGN * (CHASSIS_FOLLOW_KP * err + yaw_ff + damp);
   out = abs_clampf(out, CHASSIS_FOLLOW_MAX);
 
-  /* 小误差三次方软停，避免零点附近来回抖。 */
-  if (fabsf(yaw_angle) < CHASSIS_FOLLOW_SOFT) {
-    const float k = yaw_angle / CHASSIS_FOLLOW_SOFT;
+  /* 小误差三次方软停，避免零点附近来回抖；幅值系数保持非负，避免负偏差反号。 */
+  if (abs_angle < CHASSIS_FOLLOW_SOFT) {
+    const float k = abs_angle / CHASSIS_FOLLOW_SOFT;
     out *= k * k * k;
   }
   return out;
@@ -289,7 +127,8 @@ static float chassis_spin_compute(float target_rpm) {
   float sum = 0.0f;
   for (uint8_t i = 0U; i < 4U; ++i) {
     dj_motor_feedback_t feedback = {0};
-    if (dj_motor_get_feedback(chassis[i], &feedback) != OK) {
+    if ((dj_motor_get_feedback(chassis[i], &feedback) != OK) ||
+        !feedback.valid) {
       return 0.0f;
     }
     sum += (float)feedback.speed_rpm;
@@ -301,7 +140,7 @@ void Chassis_Mode(void) {
   const uint32_t now = HAL_GetTick();
 
   board_comm_command_t command = {0};
-  bool link = board_comm_get_command(now, &command);
+  const bool link = board_comm_get_command(now, &command);
   if (link != link_prev) {
     if (link) {
       LOG_INFO("底盘计算", "CAN3 链路恢复");
@@ -317,14 +156,19 @@ void Chassis_Mode(void) {
   }
 
   const bool armed = link && ((command.flags & BOARD_CMD_ARMED) != 0U);
-  const bool follow = armed && ((command.flags & BOARD_CMD_FOLLOW) != 0U) &&
-                      ((command.flags & BOARD_CMD_GIMBAL) != 0U);
+  const bool gimbal_on = (command.flags & BOARD_CMD_GIMBAL) != 0U;
+  const bool fold_align = (command.flags & BOARD_CMD_FOLD_ALIGN) != 0U;
+  /* 正常跟随需云台激活；折叠回正阶段（BOARD_CMD_FOLD_ALIGN）允许仅靠本地
+   * YAW 编码器转动底盘完成回正，即使主板 IMU/大 pitch 未就绪也不会死锁。 */
+  const bool follow =
+      armed &&
+      ((((command.flags & BOARD_CMD_FOLLOW) != 0U) && gimbal_on) || fold_align);
   /* 跟随优先，二者互斥，避免标志异常时同时叠加。 */
   const bool spin = armed && !follow && ((command.flags & BOARD_CMD_SPIN) != 0U);
 
   float follow_wz = 0.0f;
   if (follow) {
-    follow_wz = chassis_follow_compute(&command);
+    follow_wz = chassis_follow_compute(&command, gimbal_on);
   }
 
   float spin_wz = 0.0f;
@@ -397,5 +241,3 @@ void Chassis_Mode(void) {
     }
   }
 }
-
-#endif

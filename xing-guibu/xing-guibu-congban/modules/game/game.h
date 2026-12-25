@@ -3,6 +3,7 @@
 #include "FreeRTOS.h"
 #include "bsp_uart.h"
 #include "comp_cmd.h"
+#include "comp_def.h"
 #include "task.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -211,15 +212,14 @@ struct buff_t {
   uint8_t remaining_energy; // 机器人剩余能量值反馈, 具体表示见文档
 } RM_PACKED;
 
-// 0x0206 伤害状态数据, 伤害发生后发送, 主控模块->对应机器人
+// 0x0206 伤害状态数据（协议固定 1 字节：低 4 bit 为装甲 ID，高 4 bit 为扣血原因）
 struct hurt_data_t {
-  uint8_t armor_id; // 当扣血原因为装甲模块被弹丸攻击、受撞击或离线时, 该 4 bit
-                    // 组成的数值为装甲模块或测速模块的 ID
-                    // 编号；当其他原因导致扣血时, 该数值为 0
-  uint8_t hp_deduction_reason; // 血量变化类型: 0-装甲模块被弹丸攻击导致扣血,
-                               // 1-装甲模块或超级电容管理模块离线导致扣血,
-                               // 5-装甲模块受到撞击导致扣血
+  uint8_t armor_id : 4;            // bit 0-3：装甲/测速模块 ID
+  uint8_t hp_deduction_reason : 4; // bit 4-7：血量变化类型
 } RM_PACKED;
+
+_Static_assert(sizeof(struct hurt_data_t) == 1U,
+               "hurt_data_t must match 1-byte protocol layout");
 
 // 0x0207 实时射击数据, 弹丸发射后发送, 主控模块->对应机器人
 struct shoot_data_t {
@@ -318,32 +318,35 @@ struct map_command_t {
 } RM_PACKED;
 
 // 图传链路
-// 0x0304  键鼠遥控数据，固定30Hz频率发送  选手端→选手端图传连接的机器人
-
+// 0x0304 键鼠遥控数据，固定 30Hz 频率发送，协议固定 12 字节：
+// mouse_x/y/z 各 2 字节，left/right_button_down 各 1 字节，键盘 2 字节，reserved 2 字节。
 struct remote_control_t {
-  int16_t mouse_x : 2;          // 鼠标x轴移动速度，负值标识向左移动
-  int16_t mouse_y : 2;          // 鼠标y轴移动速度，负值标识向上移动
-  int16_t mouse_z : 2;          // 鼠标滚轮移动速度，负值标识向后滚动
-  int8_t left_button_down : 1;  // 鼠标左键是否按下：0为未按下；1为按下
-  int8_t right_button_down : 1; // 鼠标右键是否按下：0为未按下；1为按下
-  uint16_t W : 1;               // W键是否按下：0为未按下；1为按下
-  uint16_t S : 1;               // S键是否 按下：0为未按下；1为按下
-  uint16_t A : 1;               // A键是否按下：0为未按下；1为按下
-  uint16_t D : 1;               // D键是否按下：0为未按下；1为按下
-  uint16_t shift : 1;           // Shift键是否按下：0为未按下；1为按下
-  uint16_t ctrl : 1;            // Ctrl键是否按下：0为未按下；1为按下
-  uint16_t Q : 1;               // Q键是否按下：0为未按下；1为按下
-  uint16_t E : 1;               // E键是否按下：0为未按下；1为按下
-  uint16_t R : 1;               // R键是否按下：0为未按下；1为按下
-  uint16_t F : 1;               // F键是否按下：0为未按下；1为按下
-  uint16_t G : 1;               // G键是否按下：0为未按下；1为按下
-  uint16_t Z : 1;               // Z键是 否按下：0为未按下；1为按下
-  uint16_t X : 1;               // X键是否按下：0为未按下；1为按下
-  uint16_t C : 1;               // C键是否按下：0为未按下；1为按下
-  uint16_t V : 1;               // V键是否按下：0为未按下；1为按下
-  uint16_t B : 1;               // B键是否按下：0为未按下；1为按下
-  uint16_t reserved : 2;
+  int16_t mouse_x;              // 鼠标 x 轴移动速度，负值向左
+  int16_t mouse_y;              // 鼠标 y 轴移动速度，负值向上
+  int16_t mouse_z;              // 鼠标滚轮移动速度，负值向后
+  int8_t left_button_down;      // 鼠标左键是否按下：0 未按下，1 按下
+  int8_t right_button_down;     // 鼠标右键是否按下：0 未按下，1 按下
+  uint16_t W : 1;               // W 键
+  uint16_t S : 1;               // S 键
+  uint16_t A : 1;               // A 键
+  uint16_t D : 1;               // D 键
+  uint16_t shift : 1;           // Shift 键
+  uint16_t ctrl : 1;            // Ctrl 键
+  uint16_t Q : 1;               // Q 键
+  uint16_t E : 1;               // E 键
+  uint16_t R : 1;               // R 键
+  uint16_t F : 1;               // F 键
+  uint16_t G : 1;               // G 键
+  uint16_t Z : 1;               // Z 键
+  uint16_t X : 1;               // X 键
+  uint16_t C : 1;               // C 键
+  uint16_t V : 1;               // V 键
+  uint16_t B : 1;               // B 键
+  uint16_t reserved;            // 2 字节保留位
 } RM_PACKED;
+
+_Static_assert(sizeof(struct remote_control_t) == 12U,
+               "remote_control_t must match 12-byte protocol layout");
 
 typedef struct RM_PACKED {
   // 0x0001 比赛状态数据, 固定以 1Hz 频率发送, 服务器->全体机器人
@@ -417,7 +420,7 @@ typedef struct RM_PACKED {
 #define GAME_MAX_PAYLOAD_LEN 128U
 #endif
 
-#define GAME_SIGNAL_RAW_READY (1u << 4)
+#define GAME_SIGNAL_RAW_READY SIGNAL_GAME_RAW_READY
 #define GAME_MIN_FRAME_LEN (Frame_header_LEN + CMD_ID_LEN + Frame_tail_LEN)
 #define GAME_MAX_FRAME_LEN                                                     \
   (Frame_header_LEN + CMD_ID_LEN + GAME_MAX_PAYLOAD_LEN + Frame_tail_LEN)
@@ -442,7 +445,11 @@ typedef struct {
 extern CommuniCateTypeDef custom_robot_data;
 
 void remote_control_data_init(void);
-void remote_process(uint8_t *data, CommuniCateTypeDef *custom_robot_data);
+bool remote_process(uint8_t *data, CommuniCateTypeDef *out_data);
+//! 临界区安全读取裁判系统最新有效弹速（m/s）；未收到合法帧返回 false。
+bool Game_GetBulletSpeed(float *speed_out, uint32_t *last_rx_ms_out);
+//! 查询裁判系统在指定超时窗口内是否收到过任意合法帧。
+bool Game_IsOnline(uint32_t now_ms, uint32_t timeout_ms);
 
 //! 初始化 game 对象，绑定 UART RX DMA 和解析目标。
 err_t Game_Init(Game_t *self, UART_HandleTypeDef *uart_handle,

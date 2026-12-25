@@ -41,10 +41,16 @@ static bool DR16_DataCorrupted(const dr16_data_t *dr16) {
   if (dr16->sw_r == CMD_SW_ERR)
     return true;
 
+  /* 校验拨轮通道（兼容无拨轮接收机的 0 值，以及正常范围 [364, 1684]），
+   * 降低无帧头重同步误匹配率并杜绝错帧算出超大 ch_res 引发走火。 */
+  if ((dr16->res != 0U) &&
+      ((dr16->res < DR16_CH_VALUE_MIN) || (dr16->res > DR16_CH_VALUE_MAX)))
+    return true;
+
   return false;
 }
 
-//! 将 18 字节原始帧解析为通用 cmd_rc_t，并把摇杆通道归一化到约 -1~1。
+//! 将 18 字节原始帧解析为通用 cmd_rc_t，并把摇杆通道归一化到 [-1, 1]。
 static err_t DR16_ParseRc(const dr16_data_t *dr16, cmd_rc_t *rc) {
   ASSERT(dr16);
   ASSERT(rc);
@@ -57,28 +63,44 @@ static err_t DR16_ParseRc(const dr16_data_t *dr16, cmd_rc_t *rc) {
     return FAILED;
   }
 
-  memset(rc, 0, sizeof(*rc));
+  cmd_rc_t parsed;
+  memset(&parsed, 0, sizeof(parsed));
 
   const float full_range =
       (float)(DR16_CH_VALUE_MAX - DR16_CH_VALUE_MIN); // 归一化分母。
 
-  rc->ch.r.x = 2.0f * ((float)dr16->ch_r_x - DR16_CH_VALUE_MID) / full_range;
-  rc->ch.r.y = 2.0f * ((float)dr16->ch_r_y - DR16_CH_VALUE_MID) / full_range;
-  rc->ch.l.x = 2.0f * ((float)dr16->ch_l_x - DR16_CH_VALUE_MID) / full_range;
-  rc->ch.l.y = 2.0f * ((float)dr16->ch_l_y - DR16_CH_VALUE_MID) / full_range;
+  parsed.ch.r.x =
+      abs_clampf(2.0f * ((float)dr16->ch_r_x - DR16_CH_VALUE_MID) / full_range,
+                 1.0f);
+  parsed.ch.r.y =
+      abs_clampf(2.0f * ((float)dr16->ch_r_y - DR16_CH_VALUE_MID) / full_range,
+                 1.0f);
+  parsed.ch.l.x =
+      abs_clampf(2.0f * ((float)dr16->ch_l_x - DR16_CH_VALUE_MID) / full_range,
+                 1.0f);
+  parsed.ch.l.y =
+      abs_clampf(2.0f * ((float)dr16->ch_l_y - DR16_CH_VALUE_MID) / full_range,
+                 1.0f);
 
-  rc->sw_l = (cmd_switch_pos_t)dr16->sw_l;
-  rc->sw_r = (cmd_switch_pos_t)dr16->sw_r;
+  parsed.sw_l = (cmd_switch_pos_t)dr16->sw_l;
+  parsed.sw_r = (cmd_switch_pos_t)dr16->sw_r;
 
-  rc->mouse.x = dr16->x;
-  rc->mouse.y = dr16->y;
-  rc->mouse.z = dr16->z;
-  rc->mouse.click.l = dr16->press_l;
-  rc->mouse.click.r = dr16->press_r;
+  parsed.mouse.x = dr16->x;
+  parsed.mouse.y = dr16->y;
+  parsed.mouse.z = dr16->z;
+  parsed.mouse.click.l = dr16->press_l;
+  parsed.mouse.click.r = dr16->press_r;
 
-  rc->key = dr16->key;
-  rc->ch_res = 2.0f * ((float)dr16->res - DR16_CH_VALUE_MID) / full_range;
+  parsed.key = dr16->key;
+  parsed.res = dr16->res;
+  parsed.ch_res =
+      (dr16->res == 0U)
+          ? 0.0f
+          : abs_clampf(
+                2.0f * ((float)dr16->res - DR16_CH_VALUE_MID) / full_range,
+                1.0f);
 
+  *rc = parsed;
   return OK;
 }
 
@@ -191,17 +213,24 @@ void DR16_Update(DR16_t *self, uint32_t timeout_ms) {
   taskEXIT_CRITICAL();
 
   if (ready) {
-    if (DR16_ParseRc(&self->dr16_data_, &self->dr16_cmd) == OK) {
+    cmd_rc_t parsed;
+    if (DR16_ParseRc(&self->dr16_data_, &parsed) == OK) {
+      taskENTER_CRITICAL();
+      self->dr16_cmd = parsed;
       self->online_ = true;
+      taskEXIT_CRITICAL();
     } else {
-      /* 收到完整但非法的候选帧时也必须立即进入安全离线状态，
-       * 不能继续沿用上一帧的摇杆命令。 */
+      /* 收到完整但非法的候选帧时立即在临界区内进入安全离线状态。 */
+      taskENTER_CRITICAL();
       self->online_ = false;
       memset(&self->dr16_cmd, 0, sizeof(self->dr16_cmd));
+      taskEXIT_CRITICAL();
     }
   } else {
+    taskENTER_CRITICAL();
     self->online_ = false;
     memset(&self->dr16_cmd, 0, sizeof(self->dr16_cmd));
+    taskEXIT_CRITICAL();
   }
 
   /* 若 ISR 恢复因突发限流延后，则在任务上下文兜底重启接收。 */
@@ -214,9 +243,36 @@ void DR16_Update(DR16_t *self, uint32_t timeout_ms) {
   }
 }
 
+static bool DR16_CmdFieldsFinite(const cmd_rc_t *cmd) {
+  return (cmd != NULL) && isfinite(cmd->ch.l.x) && isfinite(cmd->ch.l.y) &&
+         isfinite(cmd->ch.r.x) && isfinite(cmd->ch.r.y) &&
+         isfinite(cmd->ch_res);
+}
+
+bool DR16_GetSnapshot(const DR16_t *self, cmd_rc_t *out) {
+  if (out != NULL) {
+    memset(out, 0, sizeof(*out));
+  }
+  if (self == NULL) {
+    return false;
+  }
+
+  cmd_rc_t snap;
+  bool online = false;
+  taskENTER_CRITICAL();
+  online = self->online_;
+  snap = self->dr16_cmd;
+  taskEXIT_CRITICAL();
+
+  if (!online || !DR16_CmdFieldsFinite(&snap)) {
+    return false;
+  }
+  if (out != NULL) {
+    *out = snap;
+  }
+  return true;
+}
+
 bool DR16_CommandValid(const DR16_t *self) {
-  return (self != NULL) && self->online_ &&
-         isfinite(self->dr16_cmd.ch.l.x) && isfinite(self->dr16_cmd.ch.l.y) &&
-         isfinite(self->dr16_cmd.ch.r.x) && isfinite(self->dr16_cmd.ch.r.y) &&
-         isfinite(self->dr16_cmd.ch_res);
+  return DR16_GetSnapshot(self, NULL);
 }

@@ -20,6 +20,11 @@ static alignas(32) uint8_t
 static Game_t *instance_ = NULL;
 static uint32_t game_last_rx_error_count_ = 0U;
 static volatile bool game_stash_reset_pending_ = false;
+static volatile bool game_shoot_speed_valid_ = false;
+static volatile float game_shoot_speed_mps_ = 0.0f;
+static volatile uint32_t game_shoot_speed_tick_ms_ = 0U;
+static volatile bool game_rx_valid_ = false;
+static volatile uint32_t game_last_rx_tick_ms_ = 0U;
 
 /**
  * @brief 计算遥控器数据帧的总长度
@@ -174,27 +179,36 @@ static void Game_FeedBytes(Game_t *self, const uint8_t *chunk,
       continue;
     }
 
-    if (remain < GAME_MIN_FRAME_LEN) {
-      // 剩余数据不足一帧最小长度，跳出循环
+    if (remain < Frame_header_LEN) {
+      // 帧头 5 字节尚未收齐，留到下一批数据拼接
       break;
+    }
+
+    /* 先校验 5 字节帧头 CRC8：若为载荷内假 0xA5，立即仅滑动 1 字节重同步，
+     * 绝不按伪造长度跳步吞掉紧跟其后的真帧。 */
+    if (Verify_CRC8_Check_Sum(&work_buf[pos], Frame_header_LEN) != TRUE) {
+      pos++;
+      continue;
     }
 
     size_t frame_len = Game_GetFrameLen(&work_buf[pos]); // 获取帧长度
 
     if ((frame_len < GAME_MIN_FRAME_LEN) ||
         (frame_len > GAME_MAX_FRAME_LEN)) {
-      // 帧长度不在有效范围内，跳过当前字节继续搜索
       pos++;
       continue;
     }
 
     if (remain < frame_len) {
-      // 剩余数据不足以构成完整帧，跳出循环
+      // 剩余数据不足以构成完整帧，跳出循环等待后续字节
       break;
     }
 
-    remote_process(&work_buf[pos], self->target); // 处理完整的数据帧
-    pos += frame_len;                             // 移动到下一帧的起始位置
+    if (remote_process(&work_buf[pos], self->target)) {
+      pos += frame_len; // 校验并解析成功，推进整帧
+    } else {
+      pos++; // 整帧 CRC16 校验失败，滑窗 1 字节重同步
+    }
   }
 
   self->stash_len = total - pos; // 计算剩余未处理的数据长度
@@ -221,7 +235,7 @@ static void Game_RxCallback(uint8_t *data, size_t size)
       STM32UART_GetRxErrorCount(&instance_->uart_receive_);
   if (rx_err_count != game_last_rx_error_count_) {
     game_last_rx_error_count_ = rx_err_count;
-    instance_->rx_tail = instance_->rx_head;
+    /* 不在 ISR 修改消费者指针 rx_tail，改为通知任务侧统一清空半包与 FIFO。 */
     game_stash_reset_pending_ = true;
   }
 
@@ -244,29 +258,58 @@ static void Game_RxCallback(uint8_t *data, size_t size)
  */
 void remote_control_data_init(void)
 {
-  // 清空自定义机器人数据结构的所有内容
+  taskENTER_CRITICAL();
   memset(&custom_robot_data, 0, sizeof(custom_robot_data));
+  game_shoot_speed_valid_ = false;
+  game_shoot_speed_mps_ = 0.0f;
+  game_shoot_speed_tick_ms_ = 0U;
+  game_rx_valid_ = false;
+  game_last_rx_tick_ms_ = 0U;
+  taskEXIT_CRITICAL();
 }
 
-/**
- * @brief 处理遥控器数据
- *
- * 解析传入的数据帧，验证帧头、长度和CRC校验，
- * 然后根据命令ID将数据复制到相应的结构体字段中。
- *
- * @param data 指向接收到的数据帧的指针
- * @param custom_robot_data 指向通信数据结构体的指针
- */
-void remote_process(uint8_t *data, CommuniCateTypeDef *custom_robot_data)
+bool Game_IsOnline(uint32_t now_ms, uint32_t timeout_ms)
+{
+  bool valid = false;
+  uint32_t last_tick = 0U;
+  taskENTER_CRITICAL();
+  valid = game_rx_valid_;
+  last_tick = game_last_rx_tick_ms_;
+  taskEXIT_CRITICAL();
+  return valid && time_within_ms(now_ms, last_tick, timeout_ms);
+}
+
+bool Game_GetBulletSpeed(float *speed_out, uint32_t *last_rx_ms_out)
+{
+  if (speed_out == NULL) {
+    return false;
+  }
+  bool valid = false;
+  float speed = 0.0f;
+  uint32_t tick = 0U;
+  taskENTER_CRITICAL();
+  valid = game_shoot_speed_valid_;
+  speed = game_shoot_speed_mps_;
+  tick = game_shoot_speed_tick_ms_;
+  taskEXIT_CRITICAL();
+
+  *speed_out = valid ? speed : 0.0f;
+  if (last_rx_ms_out != NULL) {
+    *last_rx_ms_out = tick;
+  }
+  return valid;
+}
+
+bool remote_process(uint8_t *data, CommuniCateTypeDef *out_data)
 {
   // 检查输入参数是否有效
-  if ((data == NULL) || (custom_robot_data == NULL)) {
-    return;
+  if ((data == NULL) || (out_data == NULL)) {
+    return false;
   }
 
   // 检查帧头是否匹配预期值
   if (data[SOF] != JUDGE_System_FH) {
-    return;
+    return false;
   }
 
   // 从数据帧中提取数据长度信息
@@ -277,16 +320,25 @@ void remote_process(uint8_t *data, CommuniCateTypeDef *custom_robot_data)
 
   // 验证帧长度是否在允许的范围内
   if ((frame_len < GAME_MIN_FRAME_LEN) || (frame_len > GAME_MAX_FRAME_LEN)) {
-    return;
+    return false;
   }
 
   // 验证帧头的CRC8校验
-  if (Verify_CRC8_Check_Sum(data, Frame_header_LEN) == 0U) {
-    return;
+  if (Verify_CRC8_Check_Sum(data, Frame_header_LEN) != TRUE) {
+    return false;
   }
   // 验证整个帧的CRC16校验
-  if (Verify_CRC16_Check_Sum(data, (uint32_t)frame_len) == 0U) {
-    return;
+  if (Verify_CRC16_Check_Sum(data, (uint32_t)frame_len) != TRUE) {
+    return false;
+  }
+
+  /* 任一合法裁判系统帧即刷新链路活跃时间戳，供断连后清零旧弹速使用。 */
+  {
+    const uint32_t rx_tick = HAL_GetTick();
+    taskENTER_CRITICAL();
+    game_last_rx_tick_ms_ = rx_tick;
+    game_rx_valid_ = true;
+    taskEXIT_CRITICAL();
   }
 
   // 提取命令ID
@@ -295,99 +347,116 @@ void remote_process(uint8_t *data, CommuniCateTypeDef *custom_robot_data)
   // 指向有效载荷数据的指针
   uint8_t *payload = data + RM_DATA;
   // 指向裁判系统数据的指针
-  data_t *judge_data = &custom_robot_data->judge_data;
+  data_t *judge_data = &out_data->judge_data;
 
-  /**
-   * @brief 宏定义：将有效载荷数据复制到指定字段
-   *
-   * 如果数据长度足够，则将有效载荷数据复制到目标字段。
-   *
-   * @param field 要复制数据的目标字段
-   */
 #define COPY_PAYLOAD(field)                                                    \
   do {                                                                         \
     if (data_len >= (uint16_t)sizeof(field)) {                                 \
+      taskENTER_CRITICAL();                                                    \
       memcpy(&(field), payload, sizeof(field));                                \
+      taskEXIT_CRITICAL();                                                     \
     }                                                                          \
   } while (0)
 
   // 根据命令ID处理不同类型的数据
   switch (com) {
   case GAME_STATE_ID:
-    COPY_PAYLOAD(judge_data->game_status); // 游戏状态数据
+    COPY_PAYLOAD(judge_data->game_status);
     break;
   case GAME_RESULT_ID:
-    COPY_PAYLOAD(judge_data->game_result); // 游戏结果数据
+    COPY_PAYLOAD(judge_data->game_result);
     break;
   case GAME_ROBOT_ID:
-    COPY_PAYLOAD(judge_data->game_robot_hp); // 游戏机器人血量数据
+    COPY_PAYLOAD(judge_data->game_robot_hp);
     break;
   case EVENT_DATA_ID:
-    COPY_PAYLOAD(judge_data->event_data); // 事件数据
+    COPY_PAYLOAD(judge_data->event_data);
     break;
   case JUDGE_WARN_ID:
-    COPY_PAYLOAD(judge_data->referee_warning); // 裁判警告数据
+    COPY_PAYLOAD(judge_data->referee_warning);
     break;
   case DART_INFO_ID:
-    COPY_PAYLOAD(judge_data->dart_info); // 飞镖信息数据
+    COPY_PAYLOAD(judge_data->dart_info);
     break;
   case ROBOT_STATUS_ID:
-    COPY_PAYLOAD(judge_data->robot_status); // 机器人状态数据
+    COPY_PAYLOAD(judge_data->robot_status);
     break;
   case POWER_HEAR_ID:
-    COPY_PAYLOAD(judge_data->power_heat_data); // 功率热量数据
+    COPY_PAYLOAD(judge_data->power_heat_data);
     break;
   case ROBOT_POS_ID:
-    COPY_PAYLOAD(judge_data->robot_pos); // 机器人位置数据
+    COPY_PAYLOAD(judge_data->robot_pos);
     break;
   case BUFF_ID:
-    COPY_PAYLOAD(judge_data->buff); // 增益数据
+    COPY_PAYLOAD(judge_data->buff);
     break;
   case HURT_ID:
-    COPY_PAYLOAD(judge_data->hurt_data); // 伤害数据
+    COPY_PAYLOAD(judge_data->hurt_data);
     break;
   case SHOOT_ID:
-    COPY_PAYLOAD(judge_data->shoot_data); // 射击数据
+    if (data_len >= (uint16_t)sizeof(judge_data->shoot_data)) {
+      struct shoot_data_t shoot_tmp;
+      memcpy(&shoot_tmp, payload, sizeof(shoot_tmp));
+      float speed = 0.0f;
+      memcpy(&speed, &shoot_tmp.initial_speed, sizeof(speed));
+      const uint32_t now_ms = HAL_GetTick();
+      taskENTER_CRITICAL();
+      judge_data->shoot_data = shoot_tmp;
+      if (isfinite(speed) && (speed > 0.0f) && (speed < 100.0f)) {
+        game_shoot_speed_mps_ = speed;
+        game_shoot_speed_tick_ms_ = now_ms;
+        game_shoot_speed_valid_ = true;
+      }
+      taskEXIT_CRITICAL();
+    }
     break;
   case SHOOT_ALLOW_ID:
-    COPY_PAYLOAD(judge_data->projectile_allowance); // 弹丸许可数据
+    COPY_PAYLOAD(judge_data->projectile_allowance);
     break;
   case RFID_STATUS_ID:
-    COPY_PAYLOAD(judge_data->rfid_status); // RFID状态
+    COPY_PAYLOAD(judge_data->rfid_status);
     break;
   case DART_CLIENT_CMD_ID:
-    COPY_PAYLOAD(judge_data->dart_client_cmd); // 飞镖客户端命令数据
+    COPY_PAYLOAD(judge_data->dart_client_cmd);
     break;
   case GROUND_ROBOT_POS_ID:
-    COPY_PAYLOAD(judge_data->ground_robot_position); // 地面机器人位置数据
+    COPY_PAYLOAD(judge_data->ground_robot_position);
     break;
   case RADAR_MARK_DATA_ID:
-    COPY_PAYLOAD(judge_data->radar_mark_data); // 雷达标记数据
+    COPY_PAYLOAD(judge_data->radar_mark_data);
     break;
   case SENTRY_INFO_ID:
-    COPY_PAYLOAD(judge_data->sentry_info); // 哨兵信息数据
+    COPY_PAYLOAD(judge_data->sentry_info);
     break;
   case RADAR_INFO_ID:
-    COPY_PAYLOAD(judge_data->radar_info); // 雷达信息数据
+    COPY_PAYLOAD(judge_data->radar_info);
     break;
   case ROBOT_INTERACTION_ID:
-    COPY_PAYLOAD(custom_robot_data->robot_interaction_data); // 机器人交互数据
+    /* 0x0301 为变长包：6 字节头 + 0..112 字节 user_data，清零尾部后按实际长度拷贝。 */
+    if ((data_len >= 6U) &&
+        (data_len <= (uint16_t)sizeof(out_data->robot_interaction_data))) {
+      taskENTER_CRITICAL();
+      memset(&out_data->robot_interaction_data, 0,
+             sizeof(out_data->robot_interaction_data));
+      memcpy(&out_data->robot_interaction_data, payload, data_len);
+      taskEXIT_CRITICAL();
+    }
     break;
   case CUSTOM_CONTROLLER_ID:
-    COPY_PAYLOAD(custom_robot_data->custom_robot_data); // 自定义控制器数据
+    COPY_PAYLOAD(out_data->custom_robot_data);
     break;
   case map_find:
-    COPY_PAYLOAD(custom_robot_data->map_command); // 地图命令数据
+    COPY_PAYLOAD(out_data->map_command);
     break;
   case remote_control_ID:
-    COPY_PAYLOAD(custom_robot_data->remote_control_data); // 遥控器数据
+    COPY_PAYLOAD(out_data->remote_control_data);
     break;
   default:
     break;
   }
 
-  // 取消定义COPY_PAYLOAD宏
 #undef COPY_PAYLOAD
+  return true;
 }
 
 //! 初始化 game 对象，绑定 UART RX DMA 和解析目标。
@@ -448,6 +517,9 @@ void Game_Update(Game_t *self, uint32_t timeout_ms)
   taskENTER_CRITICAL();
   const bool reset_stash = game_stash_reset_pending_;
   game_stash_reset_pending_ = false;
+  if (reset_stash) {
+    self->rx_tail = self->rx_head;
+  }
   taskEXIT_CRITICAL();
   if (reset_stash) {
     Game_ResetStash(self);

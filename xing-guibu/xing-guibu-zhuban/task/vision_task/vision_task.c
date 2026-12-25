@@ -1,31 +1,39 @@
+/**
+ * @file vision_task.c
+ * @brief 主板视觉 USB CDC 通信任务（500Hz 上报云台姿态与实时弹速，实时下发自瞄目标）。
+ */
 #include "vision_task.h"
 
 #include <math.h>
 #include <stdbool.h>
 
 #include "FreeRTOS.h"
+#include "board_comm.h"
 #include "board_config.h"
 #include "bsp_dwt.h"
 #include "bsp_log.h"
 #include "comp_utils.h"
-#include "game.h"
+#include "gimbal_control.h"
 #include "imu_485_task.h"
 #include "task.h"
 #include "usb_device.h"
 
-#ifdef BOARD_IS_MAIN
-#include "board_comm.h"
-#include "gimbal_control.h"
+#ifndef BOARD_IS_MAIN
+#error "This vision_task.c belongs to the main board (BOARD_IS_MAIN)"
 #endif
 
 // ==================== 视觉任务运行参数 ====================
 
-#define VISION_TX_PERIOD_MS (2u)       //! 电控 -> 视觉姿态帧发送周期（ms，500Hz，与 RS485 IMU 同步）
+#define VISION_TX_PERIOD_MS (2u)       //! 电控 -> 视觉姿态帧发送周期（ms，500Hz）
 #define VISION_LOG_PERIOD_MS (1000u)   //! RTT 状态摘要与限流打印周期（ms）
 #define VISION_STATUS_LOG_ENABLED (0u) //! 1=周期打印视觉TX/RX状态到RTT，0=静默
 #define VISION_IMU_TIMEOUT_MS (200u)   //! RS485 IMU 姿态有效超时时间（ms）
 #define VISION_DEG_TO_RAD (0.0174532925f)
 #define VISION_RAD_TO_DEG (57.2957795f)
+
+/* 视觉上报姿态与角速度符号（与 gimbal_control 保持一致，待装车后实测标定）。 */
+#define VISION_IMU_YAW_SIGN (1.0f)
+#define VISION_IMU_PITCH_SIGN (1.0f)
 
 extern USBD_HandleTypeDef hUsbDeviceHS;
 
@@ -50,36 +58,51 @@ typedef struct {
   uint32_t tx_timestamp_us;
 } vision_debug_t;
 
-//! 全局视觉通信对象指针，供云台与发射模块只读读取最新视觉指令快照。
+//! 全局视觉通信对象指针，供发射模块只读读取最新视觉指令快照。
 Vision_t *vision = NULL;
 __attribute__((used)) vision_debug_t g_vision_debug;
 
-//! 将最新视觉目标推送到云台的目标接口；主板才执行，从板不创建视觉任务。
+//! 将最新视觉目标推送到云台的目标接口；按 rx_ok_count 去重并在 NO_CTRL/离线时立即清目标。
 static void VisionTask_ApplyTargetToGimbal(void)
 {
-#ifdef BOARD_IS_MAIN
-  static uint32_t last_rx_ms = 0U;
-  static bool have_rx_ms = false;
+  static uint32_t last_rx_ok_count = 0U;
+  static bool have_rx_ok_count = false;
+  static bool target_active = false;
 
   if (vision == NULL) {
+    if (target_active) {
+      control_clear_vision_target();
+      target_active = false;
+    }
     return;
   }
+
   vision_snapshot_t snap;
   if (!Vision_GetSnapshot(vision, &snap)) {
+    if (target_active) {
+      control_clear_vision_target();
+      target_active = false;
+    }
     return;
   }
-  if (have_rx_ms && (snap.last_rx_ms == last_rx_ms)) {
+
+  if (have_rx_ok_count && (snap.stats.rx_ok_count == last_rx_ok_count)) {
     return;
   }
-  have_rx_ms = true;
-  last_rx_ms = snap.last_rx_ms;
+  have_rx_ok_count = true;
+  last_rx_ok_count = snap.stats.rx_ok_count;
+
   if ((snap.data.mode != (uint8_t)VISION_RX_MODE_CTRL_NO_FIRE) &&
       (snap.data.mode != (uint8_t)VISION_RX_MODE_CTRL_FIRE)) {
+    /* 视觉退出控制时立即清掉旧目标与前馈角速度，避免云台继续甩头 100 ms。 */
+    control_clear_vision_target();
+    target_active = false;
     return;
   }
+
   control_set_vision_target_ex(snap.data.yaw, snap.data.pitch,
                                snap.data.yaw_vel, snap.data.pitch_vel);
-#endif
+  target_active = true;
 }
 
 // ==================== 任务内部辅助函数 ====================
@@ -107,13 +130,10 @@ static void VisionTask_FillTxFromImu485(vision_tx_data_t *tx_out,
 
   dm_imu_t_t imu_snapshot;
   imu485_meta_t imu_meta;
-  bool imu_online = false;
-  taskENTER_CRITICAL();
-  imu_online = imu_485_device->online_;
-  imu_meta = imu_485_device->meta;
-  imu_snapshot = imu_485_device->data;
+  const bool imu_online =
+      imu_485_get_snapshot(imu_485_device, &imu_snapshot, &imu_meta);
+  /* 在临界区外采样 64 位 DWT 微秒时间戳，缩短关中断窗口。 */
   tx_out->timestamp_us = (uint32_t)DWT_GetTimeline_us();
-  taskEXIT_CRITICAL();
 
   if (!imu_online) {
     return;
@@ -122,13 +142,13 @@ static void VisionTask_FillTxFromImu485(vision_tx_data_t *tx_out,
   const uint32_t now_ms = HAL_GetTick();
   const bool euler_fresh =
       ((imu_meta.valid & IMU485_VALID_EULER) != 0u) &&
-      ((uint32_t)(now_ms - imu_meta.t_euler_ms) <= VISION_IMU_TIMEOUT_MS) &&
+      time_within_ms(now_ms, imu_meta.t_euler_ms, VISION_IMU_TIMEOUT_MS) &&
       isfinite(imu_snapshot.roll) && isfinite(imu_snapshot.pitch) &&
       isfinite(imu_snapshot.yaw);
 
   const bool quat_ready =
       ((imu_meta.valid & IMU485_VALID_QUAT) != 0u) &&
-      ((uint32_t)(now_ms - imu_meta.t_quat_ms) <= VISION_IMU_TIMEOUT_MS);
+      time_within_ms(now_ms, imu_meta.t_quat_ms, VISION_IMU_TIMEOUT_MS);
   const bool quat_finite =
       quat_ready && isfinite(imu_snapshot.quaternion[0]) &&
       isfinite(imu_snapshot.quaternion[1]) &&
@@ -159,39 +179,57 @@ static void VisionTask_FillTxFromImu485(vision_tx_data_t *tx_out,
   }
 
   if (euler_fresh) {
-    tx_out->yaw = imu_snapshot.yaw * VISION_DEG_TO_RAD;
-    tx_out->pitch = imu_snapshot.pitch * VISION_DEG_TO_RAD;
+    tx_out->yaw = imu_snapshot.yaw * VISION_DEG_TO_RAD * VISION_IMU_YAW_SIGN;
+    tx_out->pitch =
+        imu_snapshot.pitch * VISION_DEG_TO_RAD * VISION_IMU_PITCH_SIGN;
   } else if (quat_valid) {
-    Vision_QuatToYawPitchRad(tx_out->q, &tx_out->yaw, &tx_out->pitch);
+    float q_yaw = 0.0f;
+    float q_pitch = 0.0f;
+    Vision_QuatToYawPitchRad(tx_out->q, &q_yaw, &q_pitch);
+    tx_out->yaw = q_yaw * VISION_IMU_YAW_SIGN;
+    tx_out->pitch = q_pitch * VISION_IMU_PITCH_SIGN;
   }
 
   const bool gyro_fresh =
       ((imu_meta.valid & IMU485_VALID_GYRO) != 0u) &&
-      ((uint32_t)(now_ms - imu_meta.t_gyro_ms) <= VISION_IMU_TIMEOUT_MS);
+      time_within_ms(now_ms, imu_meta.t_gyro_ms, VISION_IMU_TIMEOUT_MS) &&
+      isfinite(imu_snapshot.gyro[1]) && isfinite(imu_snapshot.gyro[2]);
   if (gyro_fresh) {
-    if (isfinite(imu_snapshot.gyro[2])) {
-      tx_out->yaw_vel = imu_snapshot.gyro[2];
-    }
-    if (isfinite(imu_snapshot.gyro[1])) {
-      tx_out->pitch_vel = imu_snapshot.gyro[1];
+    if (euler_fresh) {
+      /* 与 gimbal_control 统一：将体轴角速度投影到世界系欧拉角速度。 */
+      const float roll_rad = imu_snapshot.roll * VISION_DEG_TO_RAD;
+      const float pitch_rad = imu_snapshot.pitch * VISION_DEG_TO_RAD;
+      float cos_pitch = cosf(pitch_rad);
+      if (fabsf(cos_pitch) < 0.2f) {
+        cos_pitch = (cos_pitch >= 0.0f) ? 0.2f : -0.2f;
+      }
+      const float yaw_rate_world =
+          (imu_snapshot.gyro[1] * sinf(roll_rad) +
+           imu_snapshot.gyro[2] * cosf(roll_rad)) /
+          cos_pitch;
+      const float pitch_rate_world =
+          imu_snapshot.gyro[1] * cosf(roll_rad) -
+          imu_snapshot.gyro[2] * sinf(roll_rad);
+      if (isfinite(yaw_rate_world)) {
+        tx_out->yaw_vel = yaw_rate_world * VISION_IMU_YAW_SIGN;
+      }
+      if (isfinite(pitch_rate_world)) {
+        tx_out->pitch_vel = pitch_rate_world * VISION_IMU_PITCH_SIGN;
+      }
+    } else {
+      tx_out->yaw_vel = imu_snapshot.gyro[2] * VISION_IMU_YAW_SIGN;
+      tx_out->pitch_vel = imu_snapshot.gyro[1] * VISION_IMU_PITCH_SIGN;
     }
   }
 
   /* 裁判系统 0x0207 实时弹速在从板采集，经 CAN3 状态帧转发到主板；无有效值保持 0。 */
-  float ref_bullet_speed = 0.0f;
-#ifdef BOARD_IS_MAIN
   board_comm_status_t peer = {0};
-  if (board_comm_get_status(HAL_GetTick(), &peer)) {
-    ref_bullet_speed = peer.bullet_speed;
-  }
-#else
-  taskENTER_CRITICAL();
-  ref_bullet_speed = custom_robot_data.judge_data.shoot_data.initial_speed;
-  taskEXIT_CRITICAL();
-#endif
-  if (isfinite(ref_bullet_speed) && (ref_bullet_speed > 5.0f) &&
-      (ref_bullet_speed < 40.0f)) {
-    tx_out->bullet_speed = ref_bullet_speed;
+  if (board_comm_get_status(now_ms, &peer)) {
+    const float ref_bullet_speed = peer.bullet_speed;
+    if (isfinite(ref_bullet_speed) && (ref_bullet_speed > 5.0f) &&
+        (ref_bullet_speed < 40.0f)) {
+      tx_out->bullet_speed = ref_bullet_speed;
+    }
   }
 }
 
@@ -275,19 +313,21 @@ void vision_task(void *argument)
   LOG_DEBUG("视觉任务", "任务开始初始化视觉通信 (USB CDC HS/FS PHY)");
   static Vision_t vision_instance;
   err_t status = Vision_Init(&vision_instance, &hUsbDeviceHS);
-  vision = &vision_instance;
-  vision->thread_alert = xTaskGetCurrentTaskHandle();
+  vision_instance.thread_alert = xTaskGetCurrentTaskHandle();
 
   if (status == OK) {
-    status = Vision_Start(vision);
+    status = Vision_Start(&vision_instance);
   }
   if (status != OK) {
+    vision = NULL;
     LOG_ERROR("视觉任务", "USB CDC 视觉通信启动失败，错误码=%d", (int)status);
     VERIFY(status == OK);
     vTaskDelete(NULL);
     return;
   }
 
+  /* 启动完全成功后才对外发布全局句柄。 */
+  vision = &vision_instance;
   LOG_INFO("视觉任务",
            "USB CDC 视觉通信已就绪（等待主机枚举 /dev/ttyACM*），发送周期=%ums，离线超时=%ums",
            (unsigned)VISION_TX_PERIOD_MS, (unsigned)VISION_OFFLINE_TIMEOUT_MS);
@@ -341,8 +381,8 @@ void vision_task(void *argument)
       const uint32_t tx_done_ms = HAL_GetTick();
       if ((status != OK) && (status != BUSY) &&
           ((status != last_tx_error) ||
-           ((uint32_t)(tx_done_ms - last_tx_err_log_ms) >=
-            VISION_LOG_PERIOD_MS))) {
+           time_after_ms(tx_done_ms, last_tx_err_log_ms,
+                         VISION_LOG_PERIOD_MS))) {
         LOG_WARN("视觉任务", "USB CDC 视觉帧发送失败，错误码=%d", (int)status);
         last_tx_error = status;
         last_tx_err_log_ms = tx_done_ms;
@@ -351,8 +391,7 @@ void vision_task(void *argument)
       }
 
       if (!status_logged ||
-          ((uint32_t)(tx_done_ms - last_status_log_ms) >=
-           VISION_LOG_PERIOD_MS)) {
+          time_after_ms(tx_done_ms, last_status_log_ms, VISION_LOG_PERIOD_MS)) {
         VisionTask_LogStatus(&tx_data, q_source);
         last_status_log_ms = tx_done_ms;
         status_logged = true;
@@ -368,5 +407,3 @@ void vision_task(void *argument)
     }
   }
 }
-
-

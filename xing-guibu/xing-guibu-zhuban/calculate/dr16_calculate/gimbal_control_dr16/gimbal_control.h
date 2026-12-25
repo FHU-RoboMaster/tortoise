@@ -1,6 +1,6 @@
 /**
  * @file gimbal_control.h
- * @brief 云台控制接口（DR16 遥控器，双板角色区分）。
+ * @brief 主板云台控制接口（大/小 pitch、IMU 姿态双环、视觉注入、YAW 力矩计算与折叠时序）。
  */
 #pragma once
 
@@ -8,13 +8,25 @@
 #include "comp_cmd.h"
 #include <stdbool.h>
 
-/** 初始化云台控制状态；电机已在 can_device 中注册。 */
+#ifndef BOARD_IS_MAIN
+#error "This gimbal_control.h belongs to the main board (BOARD_IS_MAIN)"
+#endif
+
+/** 主板发往 CAN3 的云台一致快照。 */
+typedef struct {
+  bool active;
+  bool fold_seq_active;
+  bool fold_aligning;
+  float yaw_rate;
+  float yaw_torque;
+} gimbal_control_comm_state_t;
+
+/** 初始化主板云台控制状态；大/小 pitch 电机已在 can_device 中注册。 */
 void gimbal_control_init(void);
 
-/** 周期/事件入口：主板 2 ms 计算 pitch 与 YAW 力矩；从板收帧唤醒并执行 YAW 力矩。 */
+/** 2 ms 周期入口：控制大/小 pitch 并计算 YAW 力矩与期望角速度。 */
 void Gimbal_Mode(void);
 
-#ifdef BOARD_IS_MAIN
 /** 视觉端更新世界系目标角；单位 rad。 */
 void control_set_vision_target(float yaw_rad, float pitch_rad);
 
@@ -23,19 +35,14 @@ void control_set_vision_target_ex(float yaw_rad, float pitch_rad,
                                   float yaw_rate_rad_s,
                                   float pitch_rate_rad_s);
 
-bool gimbal_control_is_active(void);
-/** 主板 IMU 计算的期望 YAW 世界角速度（rad/s，物理方向），供底盘跟随前馈。 */
-float gimbal_control_get_yaw_rate(void);
-/** 主板 YAW 世界角速度内环输出力矩（N·m）；非激活时为 0。 */
-float gimbal_control_get_yaw_torque(void);
-/** 折叠/收车时序是否进行中（回正/收云台/展开等待）；底盘据此停自转并强制跟随。 */
-bool gimbal_control_fold_seq_active(void);
-#endif
+/** 视觉端退出控制（VISION_RX_MODE_NO_CTRL）时立即清除目标与角速度前馈。 */
+void control_clear_vision_target(void);
 
-#ifdef BOARD_IS_SLAVE
-/** 读取 YAW 相对预设零点的单圈角度（rad，归一化到 ±π），供底盘跟随/折叠使用。 */
-bool gimbal_control_get_yaw_angle_rad(float *angle_rad);
-/** 读取 YAW 关节角速度（rad/s），供底盘跟随速度阻尼使用。 */
-bool gimbal_control_get_yaw_velocity_rad_s(float *vel);
-bool gimbal_control_is_yaw_online(void);
-#endif
+/** 临界区安全读取云台发往 CAN3 的一致快照。 */
+void gimbal_control_get_comm_state(gimbal_control_comm_state_t *out);
+
+bool gimbal_control_is_active(void);
+float gimbal_control_get_yaw_rate(void);
+float gimbal_control_get_yaw_torque(void);
+bool gimbal_control_fold_seq_active(void);
+bool gimbal_control_fold_aligning(void);

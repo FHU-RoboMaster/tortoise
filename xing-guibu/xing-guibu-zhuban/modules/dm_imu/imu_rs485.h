@@ -92,8 +92,8 @@ extern "C" {
 
 /* 默认运行参数 */
 #define IMU485_DEFAULT_SLAVE_ID (1u)
-#define IMU485_DEFAULT_TIMEOUT_MS (80u)
-#define IMU485_DEFAULT_RETRY (2u)
+#define IMU485_DEFAULT_TIMEOUT_MS (15u)
+#define IMU485_DEFAULT_RETRY (1u)
 #define IMU485_DEFAULT_AUTO_CYCLE_GAP_MS (2u)
 #define IMU485_DEFAULT_ACTIVE_STOP_MS (100u)
 #define IMU485_OFFLINE_TIMEOUT_MS (250u)
@@ -273,6 +273,9 @@ void imu_485_update(IMU485_t *self, uint32_t timeout_ms);
 void imu_485_enable_auto_cycle(IMU485_t *self, bool enable);
 bool imu_485_is_stale(const IMU485_t *self, uint32_t now_ms,
                       uint32_t max_age_ms);
+/** 临界区安全拷贝最新 IMU 姿态与元信息快照；返回当前 online_ 状态。 */
+bool imu_485_get_snapshot(const IMU485_t *self, dm_imu_t_t *data_out,
+                          imu485_meta_t *meta_out);
 
 /* 兼容接口：解包单帧 24 字节 RS485 数据帧并写入全局 imu_485 */
 void imu_485_data_unpack(const uint8_t *pData);

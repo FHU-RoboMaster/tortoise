@@ -453,20 +453,20 @@ static void imu485_handle_active_data(IMU485_t *self, const imu485_frame_t *fr,
   }
 }
 
-static void imu485_handle_frame(IMU485_t *self,
+static bool imu485_handle_frame(IMU485_t *self,
                                 const uint8_t raw[IMU485_FRAME_LEN],
                                 uint32_t now_ms)
 {
   imu485_frame_t fr;
   const err_t rc = imu_485_parse_frame(raw, self->cfg.slave_id, &fr);
   if (rc == CHECK_ERR) {
-    /* CRC8 错误直接丢弃，按无有效应答交给超时重试 */
+    /* CRC8 错误：返回 false 供外层仅滑窗 1 字节重同步，不吞后续真帧 */
     self->stats.rx_crc_err++;
-    return;
+    return false;
   }
   if (rc != OK) {
     self->stats.rx_bad++;
-    return;
+    return false;
   }
 
   memcpy(self->raw_frame, raw, IMU485_FRAME_LEN);
@@ -484,7 +484,7 @@ static void imu485_handle_frame(IMU485_t *self,
       self->active_last_group_ms = now_ms;
     }
     imu485_handle_active_data(self, &fr, now_ms);
-    return;
+    return true;
   }
 
   if (self->active_rx != 0u) {
@@ -508,7 +508,7 @@ static void imu485_handle_frame(IMU485_t *self,
         }
       }
     }
-    return;
+    return true;
   }
 
   const bool matched = imu485_match_tx(self, &fr);
@@ -516,27 +516,27 @@ static void imu485_handle_frame(IMU485_t *self,
   if (fr.data_type == IMU485_DATA_TYPE_DATA) {
     if (fr.op != IMU485_OP_READ) {
       self->stats.rx_bad++;
-      return;
+      return true;
     }
     if (fr.ack != IMU485_ACK_SUCCESS) {
       self->stats.rx_bad++;
       if (matched) {
         imu485_finish_tx(self, STATE_ERR, now_ms);
       }
-      return;
+      return true;
     }
     if (!imu485_store_data(self, &fr, now_ms)) {
       self->stats.rx_bad++;
       if (matched) {
         imu485_finish_tx(self, FAILED, now_ms);
       }
-      return;
+      return true;
     }
     self->stats.rx_ok++;
     if (matched) {
       imu485_finish_tx(self, OK, now_ms);
     }
-    return;
+    return true;
   }
 
   if (fr.data_type == IMU485_DATA_TYPE_CMD) {
@@ -547,10 +547,11 @@ static void imu485_handle_frame(IMU485_t *self,
       imu485_finish_tx(self, (fr.ack == IMU485_ACK_SUCCESS) ? OK : STATE_ERR,
                        now_ms);
     }
-    return;
+    return true;
   }
 
   self->stats.rx_bad++;
+  return true;
 }
 
 static void imu485_drain_rx_frame(IMU485_t *self, uint32_t now_ms)
@@ -574,12 +575,13 @@ static void imu485_drain_rx_frame(IMU485_t *self, uint32_t now_ms)
     if (((self->rx_frame[1] == IMU485_DATA_TYPE_DATA) ||
          (self->rx_frame[1] == IMU485_DATA_TYPE_CMD)) &&
         (self->rx_frame[IMU485_FRAME_LEN - 1u] == IMU485_TAIL)) {
-      imu485_handle_frame(self, self->rx_frame, now_ms);
-      imu485_shift_rx(self, IMU485_FRAME_LEN);
-      continue;
+      if (imu485_handle_frame(self, self->rx_frame, now_ms)) {
+        imu485_shift_rx(self, IMU485_FRAME_LEN);
+        continue;
+      }
     }
 
-    /* 帧类型或帧尾不匹配：当前 0xA5 可能是数据区内字节，滑动 1 字节重同步 */
+    /* 帧类型、帧尾或 CRC8 不匹配：当前 0xA5 可能是载荷字节，滑窗 1 字节重同步 */
     self->stats.rx_dropped++;
     imu485_shift_rx(self, 1u);
   }
@@ -599,14 +601,21 @@ static void imu485_feed_bytes(IMU485_t *self, const uint8_t *buf, size_t len,
 
 static void imu485_drain_ring(IMU485_t *self, uint32_t now_ms)
 {
+  bool need_reset = false;
+  taskENTER_CRITICAL();
   if (rx_error_reset_) {
     rx_error_reset_ = false;
+    need_reset = true;
+  }
+  const uint32_t overflow = rx_ring_overflow_;
+  taskEXIT_CRITICAL();
+
+  if (need_reset) {
     self->rx_len = 0u;
   }
-
-  const uint32_t overflow = rx_ring_overflow_;
   if (overflow != self->stats.rx_overflow) {
     self->stats.rx_overflow = overflow;
+    self->rx_len = 0u;
   }
 
   uint16_t tail = rx_ring_tail_;
@@ -632,8 +641,8 @@ static void imu485_poll(IMU485_t *self, uint32_t now_ms)
 {
   if (self->active_rx != 0u) {
     if ((self->active_stop_state == 2u) &&
-        ((uint32_t)(now_ms - self->active_stop_sent_ms) >
-         (uint32_t)self->cfg.active_stop_timeout_ms)) {
+        time_after_ms(now_ms, self->active_stop_sent_ms,
+                      (uint32_t)self->cfg.active_stop_timeout_ms)) {
       self->active_stop_timeout++;
       self->active_stop_state = 1u;
       self->active_stop_sent_ms = now_ms;
@@ -641,8 +650,7 @@ static void imu485_poll(IMU485_t *self, uint32_t now_ms)
 
     /* 若主动上报是自动侦测切入的，长时间无数据则回退到被动自动轮询 */
     if ((self->active_auto_detected != 0u) &&
-        ((uint32_t)(now_ms - self->active_last_group_ms) >
-         self->cfg.stale_ms)) {
+        time_after_ms(now_ms, self->active_last_group_ms, self->cfg.stale_ms)) {
       self->active_rx = 0u;
       self->active_auto_detected = 0u;
       self->active_stop_state = 0u;
@@ -651,8 +659,8 @@ static void imu485_poll(IMU485_t *self, uint32_t now_ms)
   }
 
   if (self->tx_inflight != 0u) {
-    const uint32_t elapsed = (uint32_t)(now_ms - self->tx_start_ms);
-    if (elapsed < (uint32_t)self->cfg.timeout_ms) {
+    const int32_t elapsed = (int32_t)(now_ms - self->tx_start_ms);
+    if (elapsed < (int32_t)self->cfg.timeout_ms) {
       return;
     }
     if (self->tx_retry_left > 0u) {
@@ -667,8 +675,8 @@ static void imu485_poll(IMU485_t *self, uint32_t now_ms)
   }
 
   if (self->auto_cycle != 0u) {
-    const uint32_t gap = (uint32_t)(now_ms - self->last_done_ms);
-    if (gap >= (uint32_t)self->cfg.auto_cycle_gap_ms) {
+    const int32_t gap = (int32_t)(now_ms - self->last_done_ms);
+    if (gap >= (int32_t)self->cfg.auto_cycle_gap_ms) {
       const imu485_rid_t rid = (imu485_rid_t)self->auto_rid;
       if (imu_485_request(self, rid) == OK) {
         self->auto_rid =
@@ -826,6 +834,25 @@ void imu_485_enable_auto_cycle(IMU485_t *self, bool enable)
   }
 }
 
+bool imu_485_get_snapshot(const IMU485_t *self, dm_imu_t_t *data_out,
+                          imu485_meta_t *meta_out)
+{
+  if (self == NULL) {
+    return false;
+  }
+  bool online = false;
+  taskENTER_CRITICAL();
+  online = self->online_;
+  if (data_out != NULL) {
+    *data_out = self->data;
+  }
+  if (meta_out != NULL) {
+    *meta_out = self->meta;
+  }
+  taskEXIT_CRITICAL();
+  return online;
+}
+
 bool imu_485_is_stale(const IMU485_t *self, uint32_t now_ms,
                       uint32_t max_age_ms)
 {
@@ -833,28 +860,33 @@ bool imu_485_is_stale(const IMU485_t *self, uint32_t now_ms,
     return true;
   }
 
+  imu485_meta_t meta;
+  taskENTER_CRITICAL();
+  meta = self->meta;
+  taskEXIT_CRITICAL();
+
   uint32_t newest = 0u;
   bool any = false;
 
-  if ((self->meta.valid & IMU485_VALID_ACCEL) != 0u) {
-    newest = self->meta.t_accel_ms;
+  if ((meta.valid & IMU485_VALID_ACCEL) != 0u) {
+    newest = meta.t_accel_ms;
     any = true;
   }
-  if ((self->meta.valid & IMU485_VALID_GYRO) != 0u) {
-    if (!any || ((int32_t)(self->meta.t_gyro_ms - newest) > 0)) {
-      newest = self->meta.t_gyro_ms;
+  if ((meta.valid & IMU485_VALID_GYRO) != 0u) {
+    if (!any || ((int32_t)(meta.t_gyro_ms - newest) > 0)) {
+      newest = meta.t_gyro_ms;
     }
     any = true;
   }
-  if ((self->meta.valid & IMU485_VALID_EULER) != 0u) {
-    if (!any || ((int32_t)(self->meta.t_euler_ms - newest) > 0)) {
-      newest = self->meta.t_euler_ms;
+  if ((meta.valid & IMU485_VALID_EULER) != 0u) {
+    if (!any || ((int32_t)(meta.t_euler_ms - newest) > 0)) {
+      newest = meta.t_euler_ms;
     }
     any = true;
   }
-  if ((self->meta.valid & IMU485_VALID_QUAT) != 0u) {
-    if (!any || ((int32_t)(self->meta.t_quat_ms - newest) > 0)) {
-      newest = self->meta.t_quat_ms;
+  if ((meta.valid & IMU485_VALID_QUAT) != 0u) {
+    if (!any || ((int32_t)(meta.t_quat_ms - newest) > 0)) {
+      newest = meta.t_quat_ms;
     }
     any = true;
   }
@@ -863,7 +895,7 @@ bool imu_485_is_stale(const IMU485_t *self, uint32_t now_ms,
     return true;
   }
   const uint32_t limit = (max_age_ms > 0u) ? max_age_ms : self->cfg.stale_ms;
-  return ((uint32_t)(now_ms - newest) > limit);
+  return time_after_ms(now_ms, newest, limit);
 }
 
 static uint32_t imu485_calc_wait_ms(const IMU485_t *self, uint32_t now_ms,
@@ -877,30 +909,41 @@ static uint32_t imu485_calc_wait_ms(const IMU485_t *self, uint32_t now_ms,
 
   if (self->active_rx != 0u) {
     if (self->active_stop_state == 2u) {
-      const uint32_t elapsed = (uint32_t)(now_ms - self->active_stop_sent_ms);
-      const uint32_t rem = (elapsed < (uint32_t)self->cfg.active_stop_timeout_ms)
-                               ? ((uint32_t)self->cfg.active_stop_timeout_ms - elapsed)
-                               : 1u;
+      const int32_t elapsed = (int32_t)(now_ms - self->active_stop_sent_ms);
+      const uint32_t rem =
+          (elapsed < (int32_t)self->cfg.active_stop_timeout_ms)
+              ? (uint32_t)((int32_t)self->cfg.active_stop_timeout_ms -
+                           ((elapsed > 0) ? elapsed : 0))
+              : 1u;
       wait_ms = MIN(wait_ms, rem);
     }
     return (wait_ms > 0u) ? wait_ms : 1u;
   }
 
   if (self->tx_inflight != 0u) {
-    const uint32_t elapsed = (uint32_t)(now_ms - self->tx_start_ms);
-    const uint32_t rem = (elapsed < (uint32_t)self->cfg.timeout_ms)
-                             ? ((uint32_t)self->cfg.timeout_ms - elapsed)
-                             : 1u;
+    const int32_t elapsed = (int32_t)(now_ms - self->tx_start_ms);
+    const uint32_t rem =
+        (elapsed < (int32_t)self->cfg.timeout_ms)
+            ? (uint32_t)((int32_t)self->cfg.timeout_ms -
+                         ((elapsed > 0) ? elapsed : 0))
+            : 1u;
     wait_ms = MIN(wait_ms, rem);
-  } else if (self->auto_cycle != 0u) {
-    const uint32_t gap = (uint32_t)(now_ms - self->last_done_ms);
-    const uint32_t rem = (gap < (uint32_t)self->cfg.auto_cycle_gap_ms)
-                             ? ((uint32_t)self->cfg.auto_cycle_gap_ms - gap)
-                             : 1u;
-    wait_ms = MIN(wait_ms, rem);
+    return (wait_ms > 0u) ? wait_ms : 1u;
   }
 
-  return (wait_ms > 0u) ? wait_ms : 1u;
+  if (self->auto_cycle != 0u) {
+    const int32_t gap = (int32_t)(now_ms - self->last_done_ms);
+    const uint32_t rem =
+        (gap < (int32_t)self->cfg.auto_cycle_gap_ms)
+            ? (uint32_t)((int32_t)self->cfg.auto_cycle_gap_ms -
+                         ((gap > 0) ? gap : 0))
+            : 1u;
+    wait_ms = MIN(wait_ms, rem);
+    return (wait_ms > 0u) ? wait_ms : 1u;
+  }
+
+  /* 手动轮询模式且无在途事务：立即返回供上层任务发起下一次请求，禁止无故死睡 20ms。 */
+  return 0u;
 }
 
 void imu_485_update(IMU485_t *self, uint32_t timeout_ms)

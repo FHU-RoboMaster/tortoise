@@ -13,7 +13,7 @@
 // ==================== DR16 协议常量 ====================
 
 #define DR16_FRAME_SIZE (18u)          //! DR16 SBUS 一帧固定 18 字节
-#define DR16_OFFLINE_TIMEOUT_MS (20)   //! 超过该时间未收到新帧则认为遥控器离线
+#define DR16_OFFLINE_TIMEOUT_MS (60u)  //! 超过该时间未收到新帧则认为遥控器离线（约 4 帧周期）
 
 #define DR16_CH_VALUE_MIN (364u)       //! 摇杆原始值最小值
 #define DR16_CH_VALUE_MID (1024u)      //! 摇杆原始值中值
@@ -69,6 +69,8 @@ err_t DR16_Start(DR16_t *self);
 void DR16_Update(DR16_t *self, uint32_t timeout_ms);
 //! 判断当前解析结果是否在线且通道均为有限值。
 bool DR16_CommandValid(const DR16_t *self);
+//! 临界区安全拷贝最新遥控器命令快照；离线或数据非有限时清零 out 并返回 false。
+bool DR16_GetSnapshot(const DR16_t *self, cmd_rc_t *out);
 
 #ifdef __cplusplus
 }

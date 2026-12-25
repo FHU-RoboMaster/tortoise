@@ -1,6 +1,6 @@
 /**
  * @file shoot_control.h
- * @brief 发射机构控制接口（DR16 遥控器，双板角色区分）。
+ * @brief 主板发射机构控制接口（两路 M3508 摩擦轮速度闭环与发射模式生成）。
  */
 #pragma once
 
@@ -9,20 +9,20 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/** 初始化发射机构控制状态；电机已在 can_device 中注册。 */
+#ifndef BOARD_IS_MAIN
+#error "This shoot_control.h belongs to the main board (BOARD_IS_MAIN)"
+#endif
+
+/** 主板发往 CAN3 的发射一致快照。 */
+typedef struct {
+  bool friction_ready;
+  uint8_t mode;
+} shoot_control_comm_state_t;
+
 void shoot_control_init(void);
-
-/** 初始化摩擦轮、拨盘控制所需 PID。 */
 void shoot_speed_pid_init(void);
-
-/** 2 ms 周期入口：主板控制摩擦轮并生成发射模式，从板控制拨盘。 */
 void Shoot_Mode(void);
 
-#ifdef BOARD_IS_MAIN
+void shoot_control_get_comm_state(shoot_control_comm_state_t *out);
 bool shoot_control_friction_ready(void);
 uint8_t shoot_control_get_mode(void);
-#endif
-
-#ifdef BOARD_IS_SLAVE
-bool shoot_control_is_dial_online(void);
-#endif
