@@ -39,8 +39,9 @@
 /* 底盘 wz 统一斜坡，防止进/出档和模式切换突变。 */
 #define CHASSIS_WZ_SLEW (150000.0f) /* rpm/s，2 ms 一步约 300 */
 
-static const float chassis_pid_kp[4] = {12.0f, 8.0f, 8.0f, 14.0f};
-static const float chassis_pid_ki[4] = {0.0f, 0.0f, 0.0f, 2.0f};
+/* 四轮基础 PID 参数对称化（实车落地后再按轮系特性微调）。 */
+static const float chassis_pid_kp[4] = {10.0f, 10.0f, 10.0f, 10.0f};
+static const float chassis_pid_ki[4] = {0.5f, 0.5f, 0.5f, 0.5f};
 static const float chassis_pid_kd[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 #define CHASSIS_PID_MAX_OUTPUT (12000.0f)
 #define CHASSIS_PID_INTEGRAL_LIMIT (3000.0f)

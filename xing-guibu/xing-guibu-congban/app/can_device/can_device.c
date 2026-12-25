@@ -5,6 +5,7 @@
 #include "can_device.h"
 
 #include "board_comm.h"
+#include "bsp_log.h"
 #include "fdcan.h"
 #include "main.h"
 
@@ -51,14 +52,19 @@ static err_t register_devices(void) {
   return board_comm_init(&comm_fdcan, BOARD_COMM_ROLE_SLAVE);
 }
 
-static err_t safe_state(void) {
-  const err_t status = dj_motor_zero_and_flush(&dj_bus, DJ_MOTOR_GROUP_200);
-  if (status != OK) {
-    return status;
+static void enter_initial_safe_state(void) {
+  const err_t dj_err = dj_motor_zero_and_flush(&dj_bus, DJ_MOTOR_GROUP_200);
+  if (dj_err != OK) {
+    LOG_WARN("CAN设备", "从板底盘初始安全零帧发送失败 err=%d", (int)dj_err);
   }
-  dm_motor_disable(&motor_fdcan, &trigger);
-  dm_motor_disable(&motor_fdcan, &gimbal_yaw);
-  return OK;
+  const err_t trig_err = dm_motor_disable(&motor_fdcan, &trigger);
+  if (trig_err != OK) {
+    LOG_WARN("CAN设备", "从板上电失能拨盘失败 err=%d", (int)trig_err);
+  }
+  const err_t yaw_err = dm_motor_disable(&motor_fdcan, &gimbal_yaw);
+  if (yaw_err != OK) {
+    LOG_WARN("CAN设备", "从板上电失能 YAW 失败 err=%d", (int)yaw_err);
+  }
 }
 
 static void check(err_t status) {
@@ -75,7 +81,7 @@ void can_device_Init(void) {
   check(register_devices());
   check(STM32FDCAN_Start(&motor_fdcan));
   check(STM32FDCAN_Start(&comm_fdcan));
-  check(safe_state());
+  enter_initial_safe_state();
 }
 
 dj_motor_t *can_device_get_chassis(uint8_t index) {

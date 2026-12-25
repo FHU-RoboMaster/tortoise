@@ -27,9 +27,6 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 # Set the project name
 set(CMAKE_PROJECT_NAME duo_steer)
 
-# Enable compile command to ease indexing with e.g. clangd
-set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
-
 # Core project settings
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
