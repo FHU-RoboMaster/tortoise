@@ -13,6 +13,8 @@ extern "C" {
 // ISR 收到完整帧后通知任务解析的信号位，每个模块使用不同的 bit 位
 // 注意：不同的 SIGNAL 不能有相同的 bit 位，否则会导致任务通知混乱
 
+#define SIGNAL_GAME_RAW_READY \
+  (1u << 4)  //! 裁判系统模块：ISR 收到字节后通知任务解析的信号位
 #define SIGNAL_I6X_RAW_READY \
   (1u << 5)  //! I6X 模块：ISR 收到完整帧后通知任务解析的信号位
 #define SIGNAL_VT13_RAW_REDY \

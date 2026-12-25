@@ -4,6 +4,7 @@
  */
 #include "board_comm.h"
 
+#include "comp_utils.h"
 #include "main.h"
 #include <math.h>
 #include <string.h>
@@ -24,7 +25,7 @@ static board_comm_role_e local_role;
 static uint16_t tx_seq;
 static volatile board_comm_frame_t peer_frame;
 static volatile uint32_t peer_last_tick;
-static TaskHandle_t notify_task;
+static volatile TaskHandle_t notify_task;
 
 static uint32_t peer_can_id(void) {
   return (local_role == BOARD_COMM_ROLE_MAIN) ? BOARD_COMM_ID_SLAVE_TO_MAIN
@@ -149,17 +150,23 @@ err_t board_comm_send_status(uint32_t now_ms,
 
 static bool board_comm_get_peer_recent(uint32_t now_ms, uint32_t max_age_ms,
                                        board_comm_frame_t *out) {
-  if ((out == NULL) || (peer_frame.magic != BOARD_COMM_MAGIC)) {
-    return false;
-  }
-  if ((uint32_t)(now_ms - peer_last_tick) > max_age_ms) {
+  if (out == NULL) {
     return false;
   }
 
+  board_comm_frame_t frame;
+  uint32_t last_tick = 0U;
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
-  *out = peer_frame;
+  frame = peer_frame;
+  last_tick = peer_last_tick;
   __set_PRIMASK(primask);
+
+  if ((frame.magic != BOARD_COMM_MAGIC) ||
+      time_after_ms(now_ms, last_tick, max_age_ms)) {
+    return false;
+  }
+  *out = frame;
   return true;
 }
 
@@ -218,12 +225,24 @@ bool board_comm_get_status(uint32_t now_ms, board_comm_status_t *out) {
   if ((local_role != BOARD_COMM_ROLE_MAIN) || (out == NULL)) {
     return false;
   }
-  return board_comm_get_payload(now_ms, out, (uint16_t)sizeof(*out));
+  board_comm_status_t status;
+  if (!board_comm_get_payload(now_ms, &status, (uint16_t)sizeof(status))) {
+    return false;
+  }
+  if (!isfinite(status.yaw_angle) || !isfinite(status.bullet_speed)) {
+    return false;
+  }
+  *out = status;
+  return true;
 }
 
 bool board_comm_peer_online(uint32_t now_ms) {
-  if (peer_frame.magic != BOARD_COMM_MAGIC) {
-    return false;
-  }
-  return (uint32_t)(now_ms - peer_last_tick) <= BOARD_COMM_TIMEOUT_MS;
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const uint8_t magic = peer_frame.magic;
+  const uint32_t last_tick = peer_last_tick;
+  __set_PRIMASK(primask);
+
+  return (magic == BOARD_COMM_MAGIC) &&
+         time_within_ms(now_ms, last_tick, BOARD_COMM_TIMEOUT_MS);
 }

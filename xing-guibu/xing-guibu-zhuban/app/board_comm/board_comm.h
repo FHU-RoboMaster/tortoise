@@ -26,6 +26,7 @@
 #define BOARD_CMD_FRICTION_READY (0x04U)
 #define BOARD_CMD_FOLLOW (0x08U)
 #define BOARD_CMD_SPIN (0x10U)
+#define BOARD_CMD_FOLD_ALIGN (0x20U) /* 折叠前回正阶段：允许仅靠本地 YAW 编码器跟随 */
 
 /* 从板回传给主板的状态标志。 */
 #define BOARD_STATUS_YAW_ONLINE (0x01U)

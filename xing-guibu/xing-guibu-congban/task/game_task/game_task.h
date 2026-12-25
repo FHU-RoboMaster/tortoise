@@ -4,9 +4,9 @@
 extern "C" {
 #endif
 
-//! FreeRTOS 中裁判系统 game 任务入口。
-//! CubeMX 创建线程后调用该函数，内部初始化 USART1 上的裁判/图传接收逻辑。
-void game_task(void* argument);
+//! FreeRTOS 从板裁判系统 game 任务入口。
+//! 内部初始化 USART10 上的裁判系统接收与解析逻辑。
+void game_task(void *argument);
 
 #ifdef __cplusplus
 }

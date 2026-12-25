@@ -68,12 +68,12 @@ static float Vision_ReadFloatLE(const uint8_t *in)
   return value;
 }
 
-//! 检查当前时刻相对最近一帧有效接收是否仍在在线超时范围内。
+//! 检查当前时刻相对最近一帧有效接收是否仍在在线超时范围内（兼容 tick 回绕及 ISR 刚更新）。
 static bool Vision_IsFresh(bool has_valid_rx, uint32_t last_rx_ms,
                            uint32_t now_ms)
 {
   return has_valid_rx &&
-         ((uint32_t)(now_ms - last_rx_ms) <= VISION_OFFLINE_TIMEOUT_MS);
+         time_within_ms(now_ms, last_rx_ms, VISION_OFFLINE_TIMEOUT_MS);
 }
 
 // ==================== ISR 到任务环形 FIFO ====================

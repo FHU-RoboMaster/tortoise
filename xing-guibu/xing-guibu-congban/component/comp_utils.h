@@ -179,6 +179,22 @@ void circle_add(float* origin, float delta, float range);
 void circle_reverse(float* origin);
 
 /**
+ * @brief 判断时间戳是否已超过超时窗口（兼容 32-bit tick 回绕及 ISR 刚刷新导致 last > now 的场景）
+ */
+static inline bool time_after_ms(uint32_t now_ms, uint32_t last_ms,
+                                 uint32_t timeout_ms) {
+  return (int32_t)(now_ms - last_ms) > (int32_t)timeout_ms;
+}
+
+/**
+ * @brief 判断时间戳是否仍在超时窗口内（兼容 32-bit tick 回绕及 last > now 的场景）
+ */
+static inline bool time_within_ms(uint32_t now_ms, uint32_t last_ms,
+                                  uint32_t timeout_ms) {
+  return (int32_t)(now_ms - last_ms) <= (int32_t)timeout_ms;
+}
+
+/**
  * @brief 断言失败处理
  *
  * @param file 文件名
