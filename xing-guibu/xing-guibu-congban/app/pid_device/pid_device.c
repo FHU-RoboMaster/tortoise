@@ -31,6 +31,26 @@ static _Atomic uint32_t pid_device_can_fault_reported;
  * @details 日志从 PID 控制层输出，因此所有底盘、云台和发射控制路径都能
  *          在 VERIFY 触发前留下 CAN 编号、电机 ID 和错误码。
  */
+static void pid_device_clear_fault(const pid_device_t* device,
+                                   bool transmission) {
+#if BSP_LOG_ENABLED
+  if ((device == NULL) || (device->motor == NULL) ||
+      (device->motor->bus == NULL) || (device->motor->bus->fdcan == NULL)) {
+    return;
+  }
+  const unsigned fdcan_number = (unsigned)device->motor->bus->fdcan->id_ + 1U;
+  const unsigned fault_bit =
+      (fdcan_number - 1U) * 2U + (transmission ? 1U : 0U);
+  if (fault_bit < 32U) {
+    atomic_fetch_and_explicit(&pid_device_can_fault_reported,
+                              ~(1UL << fault_bit), memory_order_relaxed);
+  }
+#else
+  RM_UNUSED(device);
+  RM_UNUSED(transmission);
+#endif
+}
+
 static void pid_device_log_failure(const pid_device_t* device,
                                    const char* operation, bool transmission,
                                    err_t result, float target_rpm,
@@ -67,6 +87,7 @@ static void pid_device_log_failure(const pid_device_t* device,
 #else
   RM_UNUSED(device);
   RM_UNUSED(operation);
+  RM_UNUSED(transmission);
   RM_UNUSED(result);
   RM_UNUSED(target_rpm);
   RM_UNUSED(feedforward);
@@ -140,6 +161,7 @@ err_t pid_device_control_speed(pid_device_t* device, float target_rpm,
                            feedforward);
     return result;
   }
+  pid_device_clear_fault(device, false);
 
   const float output = device->calculate(device->speed_pid, target_rpm,
                                          (float)feedback.speed_rpm);
@@ -148,13 +170,16 @@ err_t pid_device_control_speed(pid_device_t* device, float target_rpm,
   if (write_result != OK) {
     pid_device_log_failure(device, "发送命令", true, write_result, target_rpm,
                            feedforward);
+  } else {
+    pid_device_clear_fault(device, true);
   }
   return write_result;
 }
-dj_motor_feedback_t feedback_jie = {};
+
 /**
  * 执行位置串级控制：位置环生成目标 RPM，速度环生成电机命令。
- * is_optimize 为 true 时使用 ±180° 最短路径，否则直接使用角度反馈。
+ * is_optimize 为 true 时基于连续多圈角度叠加 ±180° 最短路径误差作为目标，
+ * 既避免过零跳变，又保证开启微分先行（Derivative_On_Measurement）时反馈连续有效。
  */
 err_t pid_device_control_location(pid_device_t* device, float target_deg,
                                   float feedforward, bool is_optimize) {
@@ -164,17 +189,16 @@ err_t pid_device_control_location(pid_device_t* device, float target_deg,
   const err_t result = pid_device_feedback(device, &feedback);
   if (result != OK) return result;
 
-  /* 先由驱动填充完整快照，再复制给调试观察变量。此前这里复制的是
-   * 未初始化的局部变量，导致温度、角度、valid 和 tick 都可能是随机值。 */
-  feedback_jie = feedback;
-
   if ((device->location_pid == NULL) || !feedback.valid) return STATE_ERR;
   if (!isfinite(feedback.position_deg)) return ARG_ERR;
 
   float target_rpm;
   if (is_optimize) {
     const float error = circle_error(target_deg, feedback.position_deg, 360.0f);
-    target_rpm = device->calculate(device->location_pid, error, 0.0f);
+    const float actual_continuous = feedback.total_deg;
+    target_rpm = device->calculate(device->location_pid,
+                                   actual_continuous + error,
+                                   actual_continuous);
   } else {
     target_rpm = device->calculate(device->location_pid, target_deg,
                                    feedback.position_deg);

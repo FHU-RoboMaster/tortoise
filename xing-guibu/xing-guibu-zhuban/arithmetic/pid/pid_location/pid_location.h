@@ -12,16 +12,11 @@
  */
 #pragma once
 
-#include "main.h"
-#include "memory.h"
-#include "stdint.h"
-#include "stdlib.h"
-// #include "user_lib.h"
 #include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
 
-#ifndef abs
-#define abs(x) ((x > 0) ? x : -x)
-#endif
+#include "main.h"
 
 //* ================= 位置式 PID 改进功能开关 =================
 //? Improve 使用按位或组合，计算路径通过位与判断需要启用哪些修正环节。

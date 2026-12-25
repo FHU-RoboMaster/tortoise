@@ -47,10 +47,12 @@ extern "C" {
 /**
  * @brief 数值限制宏（指针版，直接修改数值）
  */
-#define CONSTRAIN_PTR(ptr, min, max)                               \
-  do {                                                             \
-    __typeof__(*(ptr)) _val = *(ptr);                              \
-    *(ptr) = _val < (min) ? (min) : (_val > (max) ? (max) : _val); \
+#define CONSTRAIN_PTR(ptr, min, max)                           \
+  do {                                                         \
+    __typeof__(*(ptr)) _val = *(ptr);                          \
+    __typeof__(min) _min = (min);                              \
+    __typeof__(max) _max = (max);                              \
+    *(ptr) = _val < _min ? _min : (_val > _max ? _max : _val); \
   } while (0)
 
 /**
@@ -76,6 +78,9 @@ extern "C" {
  * @brief 返回两个值中的最大值
  * 使用语句表达式避免参数被多次求值的问题
  */
+#ifdef MAX
+#undef MAX
+#endif
 #define MAX(a, b)           \
   ({                        \
     __typeof__(a) _a = (a); \
@@ -87,6 +92,9 @@ extern "C" {
  * @brief 返回两个值中的最小值
  * 使用语句表达式避免参数被多次求值的问题
  */
+#ifdef MIN
+#undef MIN
+#endif
 #define MIN(a, b)           \
   ({                        \
     __typeof__(a) _a = (a); \
@@ -180,10 +188,10 @@ extern "C" {
  * @brief 四舍五入
  * 使用语句表达式避免参数被多次求值的问题
  */
-#define ROUND(x)            \
-  ({                        \
-    __typeof__(x) _x = (x); \
-    (int)(_x + 0.5f);       \
+#define ROUND(x)                                        \
+  ({                                                    \
+    __typeof__(x) _x = (x);                             \
+    (_x >= 0.0f) ? (int)(_x + 0.5f) : (int)(_x - 0.5f); \
   })
 
 /**
@@ -230,22 +238,30 @@ extern "C" {
  * @brief 映射一个值从一个范围到另一个范围
  * 使用语句表达式避免参数被多次求值的问题
  */
-#define MAP(x, in_min, in_max, out_min, out_max)                               \
-  ({                                                                           \
-    __typeof__(x) _x = (x);                                                    \
-    __typeof__(in_min) _in_min = (in_min);                                     \
-    __typeof__(in_max) _in_max = (in_max);                                     \
-    __typeof__(out_min) _out_min = (out_min);                                  \
-    __typeof__(out_max) _out_max = (out_max);                                  \
-    ((_x - _in_min) * (_out_max - _out_min) / (_in_max - _in_min) + _out_min); \
+#define MAP(x, in_min, in_max, out_min, out_max)                          \
+  ({                                                                      \
+    __typeof__(x) _x = (x);                                               \
+    __typeof__(in_min) _in_min = (in_min);                                \
+    __typeof__(in_max) _in_max = (in_max);                                \
+    __typeof__(out_min) _out_min = (out_min);                             \
+    __typeof__(out_max) _out_max = (out_max);                             \
+    (_in_max == _in_min)                                                  \
+        ? _out_min                                                        \
+        : ((_x - _in_min) * (_out_max - _out_min) / (_in_max - _in_min) + \
+           _out_min);                                                     \
   })
 
 /**
- * @brief 映射并限制到目标范围
+ * @brief 映射并限制到目标范围（自动兼容 out_min > out_max）
  */
-#define MAP_CLAMP(x, in_min, in_max, out_min, out_max)                     \
-  CONSTRAIN(MAP((x), (in_min), (in_max), (out_min), (out_max)), (out_min), \
-            (out_max))
+#define MAP_CLAMP(x, in_min, in_max, out_min, out_max)                 \
+  ({                                                                   \
+    __typeof__(out_min) _omin = (out_min);                             \
+    __typeof__(out_max) _omax = (out_max);                             \
+    __typeof__(out_min) _lo = (_omin < _omax) ? _omin : _omax;         \
+    __typeof__(out_max) _hi = (_omin < _omax) ? _omax : _omin;         \
+    CONSTRAIN(MAP((x), (in_min), (in_max), _omin, _omax), _lo, _hi);   \
+  })
 
 /**
  * @brief 度数平方
@@ -284,14 +300,26 @@ extern "C" {
 #define DIFFERENT_SIGN(a, b) (!SAME_SIGN((a), (b)))
 
 /**
- * @brief 饱和加法（避免溢出）
+ * @brief 饱和加法（先判余量再加，避免有符号/无符号溢出）
  */
-#define SATURATE_ADD(a, b, max) MIN((a) + (b), (max))
+#define SATURATE_ADD(a, b, max)                       \
+  ({                                                  \
+    __typeof__(a) _a = (a);                           \
+    __typeof__(b) _b = (b);                           \
+    __typeof__(max) _max = (max);                     \
+    (_b > 0 && _a > (_max - _b)) ? _max : (_a + _b);  \
+  })
 
 /**
- * @brief 饱和减法
+ * @brief 饱和减法（先判余量再减，避免下溢）
  */
-#define SATURATE_SUB(a, b, min) MAX((a) - (b), (min))
+#define SATURATE_SUB(a, b, min)                       \
+  ({                                                  \
+    __typeof__(a) _a = (a);                           \
+    __typeof__(b) _b = (b);                           \
+    __typeof__(min) _min = (min);                     \
+    (_b > 0 && _a < (_min + _b)) ? _min : (_a - _b);  \
+  })
 
 // 判断是否为偶数
 #define IS_EVEN(x) (((x) & 1U) == 0)
@@ -299,18 +327,23 @@ extern "C" {
 // 判断是否为奇数
 #define IS_ODD(x) (((x) & 1U) != 0)
 
-// 对齐到下一个N的倍数
-#define ALIGN_UP(x, n) (((x) + ((n) - 1)) & ~((n) - 1))
+// 对齐到下一个 N 的倍数（通用，适用于任意正整数 n）
+#define ALIGN_UP(x, n) ((((x) + ((n) - 1)) / (n)) * (n))
 
-// 对齐到下一个N的倍数（必须为2的幂）
+// 对齐到下一个 N 的倍数（必须为 2 的幂）
 #define ALIGN_UP_POW2(x, n) (((x) + ((n) - 1)) & ~((n) - 1))
 
-// 判断是否为2的幂
+// 判断是否为 2 的幂
 #define IS_POWER_OF_TWO(x) (((x) & ((x) - 1)) == 0 && (x) != 0)
 
-// 获取最近的2的幂
-#define NEAREST_POWER_OF_TWO(x) \
-  (1U << (32 - __builtin_clz(x) - (IS_POWER_OF_TWO(x) ? 1 : 0)))
+// 获取不小于 x 的最近 2 的幂（防 x == 0 及移位越界 UB）
+#define NEAREST_POWER_OF_TWO(x)                                         \
+  ({                                                                    \
+    uint32_t _v = (uint32_t)(x);                                        \
+    (_v <= 1U) ? 1U                                                     \
+               : ((_v > 0x80000000U) ? 0x80000000U                      \
+                                     : (1U << (32 - __builtin_clz(_v - 1U)))); \
+  })
 
 // 延时宏（单位：循环次数，仅供调试）
 #define DELAY_LOOPS(loops)          \

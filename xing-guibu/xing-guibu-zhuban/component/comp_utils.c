@@ -4,52 +4,44 @@
 
 #include "comp_utils.h"
 
-#include "SEGGER_RTT.h"
 #include <math.h>
 #include <string.h>
 
+#include "SEGGER_RTT.h"
 #include "bsp_log.h"
+#include "main.h"
 
 /**
  * @brief 计算平方根倒数
  *
  * @param x 输入
- * @return float 计算结果
+ * @return float 计算结果；非正或非有限输入返回 0
  */
-inline float inv_sqrtf(float x) {
-#if 0
-  /* Fast inverse square-root */
-  /* See: http://en.wikipedia.org/wiki/Fast_inverse_square_root */
-	float halfx = 0.5f * x;
-	float y = x;
-	long i = *(long*)&y;
-	i = 0x5f3759df - (i>>1);
-	y = *(float*)&i;
-	y = y * (1.5f - (halfx * y * y));
-	y = y * (1.5f - (halfx * y * y));
-	return y;
-#else
+float inv_sqrtf(float x) {
+  if (!isfinite(x) || (x <= 0.0f)) {
+    return 0.0f;
+  }
   return 1.0f / sqrtf(x);
-#endif
 }
 
 /**
- * @brief 将值限制在-limit和limit之间。
+ * @brief 将值限制在 -limit 和 limit 之间。
  *
  * @param x 输入
  * @param limit 上下界的绝对值
- * @return float 操作后的值
+ * @return float 操作后的值；非有限输入返回 0
  */
 float abs_clampf(float x, float limit) {
+  if (!isfinite(x) || !isfinite(limit)) {
+    return 0.0f;
+  }
   const float abs_limit = fabsf(limit);
   if (x > abs_limit) {
     return abs_limit;
   }
-
   if (x < -abs_limit) {
     return -abs_limit;
   }
-
   return x;
 }
 
@@ -60,82 +52,110 @@ float abs_clampf(float x, float limit) {
  * @param lo 下限
  * @param hi 上限
  */
-inline void clampf(float *origin, float lo, float hi) {
-  ASSERT(origin);
-  ASSERT(hi > lo);
-  if (*origin < lo)
+void clampf(float *origin, float lo, float hi) {
+  ASSERT(origin != NULL);
+  ASSERT(hi >= lo);
+  if ((origin == NULL) || !isfinite(lo) || !isfinite(hi)) {
+    return;
+  }
+  if (lo > hi) {
+    const float tmp = lo;
+    lo = hi;
+    hi = tmp;
+  }
+  if (!isfinite(*origin)) {
+    *origin = (lo <= 0.0f && hi >= 0.0f) ? 0.0f : lo;
+    return;
+  }
+  if (*origin < lo) {
     *origin = lo;
-  else if (*origin > hi)
+  } else if (*origin > hi) {
     *origin = hi;
-  //*origin = MIN(hi, MAX(*origin, lo));
+  }
 }
 
 /**
  * @brief 符号函数
  *
  * @param x 输入
- * @return float 运算结果
+ * @return float 正数返回 1.0f，负数返回 -1.0f，0 或非有限数返回 0.0f
  */
-inline float signf(float x) {
-  if (x == 0.0f)
-    return x;
-  else
-    return (x > 0) ? 1.0f : 0.0f;
+float signf(float x) {
+  if (!isfinite(x) || (x == 0.0f)) {
+    return 0.0f;
+  }
+  return (x > 0.0f) ? 1.0f : -1.0f;
 }
 
 /**
- * @brief 计算循环值的误差，用于没有负数值，并在一定范围内变化的值
- * 例如编码器：相差1.5PI其实等于相差-0.5PI
+ * @brief 计算循环值的最短误差，归约到 [-range/2, range/2]
  *
- * @param sp 被操作的值
- * @param fb 变化量
- * @param range 被操作的值变化范围，正数时起效
- *
- * @return 函数运行结果
+ * @param sp 设定值
+ * @param fb 反馈值
+ * @param range 周期范围，正数时起效
+ * @return float 最短有符号误差
  */
-inline float circle_error(float sp, float fb, float range) {
+float circle_error(float sp, float fb, float range) {
+  if (!isfinite(sp) || !isfinite(fb)) {
+    return 0.0f;
+  }
   float error = sp - fb;
-  if (range > 0.0f) {
-    /* 先取余，支持超过一圈的目标角度。 */
-    // error = fmodf(error, range);
-    float half_range = range / 2.0f;
-
-    if (error > half_range)
+  if (isfinite(range) && (range > 0.0f)) {
+    /* 先取余，支持超过一圈的任意多圈目标差值。 */
+    error = fmodf(error, range);
+    const float half_range = range * 0.5f;
+    if (error > half_range) {
       error -= range;
-    else if (error < -half_range)
+    } else if (error < -half_range) {
       error += range;
+    }
   }
   return error;
 }
 
 /**
- * @brief 循环加法，用于没有负数值，并在一定范围内变化的值
- * 例如编码器，在0-2PI内变化，1.5PI + 1.5PI = 1PI
+ * @brief 循环加法，将结果归约到 [0, range)
  *
  * @param origin 被操作的值
  * @param delta 变化量
- * @param range 被操作的值变化范围，正数时起效
+ * @param range 周期范围，正数时起效
  */
-inline void circle_add(float *origin, float delta, float range) {
+void circle_add(float *origin, float delta, float range) {
+  if ((origin == NULL) || !isfinite(*origin) || !isfinite(delta)) {
+    return;
+  }
   float out = *origin + delta;
-  if (range > 0.0f) {
-    while (out >= range)
-      out -= range;
-    while (out < 0.0f)
+  if (!isfinite(out)) {
+    return;
+  }
+  if (isfinite(range) && (range > 0.0f)) {
+    out = fmodf(out, range);
+    if (out < 0.0f) {
       out += range;
+    }
+    if (out >= range) {
+      out = 0.0f;
+    }
   }
   *origin = out;
 }
 
 /**
- * @brief 循环值取反
+ * @brief 循环值取反并归一化到 [0, 2*PI)
  *
  * @param origin 被操作的值
  */
-inline void circle_reverse(float *origin) { *origin = -(*origin) + M_2PI; }
+void circle_reverse(float *origin) {
+  if ((origin == NULL) || !isfinite(*origin)) {
+    return;
+  }
+  float val = -(*origin);
+  circle_add(&val, 0.0f, M_2PI);
+  *origin = val;
+}
 
 /**
- * @brief 断言失败处理
+ * @brief 断言失败处理：输出位置后关中断停机，防止其余任务或电机继续失控运行
  *
  * @param file 文件名
  * @param line 行号
@@ -155,6 +175,7 @@ void verify_failed(const char *file, uint32_t line) {
   RM_UNUSED(file);
   RM_UNUSED(line);
 #endif
-  while (1) {
-  };
+  __disable_irq();
+  for (;;) {
+  }
 }

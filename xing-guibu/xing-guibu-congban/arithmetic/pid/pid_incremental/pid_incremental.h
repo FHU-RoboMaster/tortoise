@@ -7,16 +7,10 @@
 
 #pragma once
 
-// #include "arm_math.h"
 #include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
-
-#include "stdint.h"
-#include "stdlib.h"
-
-#ifndef abs
-#define abs(x) ((x > 0) ? x : -x)
-#endif
 
 //* ================= 增量式 PID 改进功能开关 =================
 //? Improve 使用按位或组合，PID_Calculate_jie() 通过位与选择启用的增量修正环节。
@@ -51,11 +45,7 @@ typedef struct {
   float MaxOut;   /* PID输出限幅值，超过此值将被限制 */
   float DeadBand; /* 死区范围，误差在此范围内时不进行控制 */
   float dt;       /* 采样周期，单位：秒 */
-  uint32_t DWT_CNT;
-#ifdef USE_TIME
-  //! USE_TIME 在头文件包含前定义时会额外启用 DWT 计数器字段，注意不要重复定义。
   uint32_t DWT_CNT; /* DWT计数器，用于高精度时间测量 */
-#endif
 
   //* ==================== 改进功能使能标志 ====================
   uint32_t Improve; /* 各项改进功能的使能位组合，按位或操作 */
@@ -74,10 +64,11 @@ typedef struct {
   float FeedForward_Max; /* 前馈输出限幅值 */
 
   //* ==================== 输入输出缓存 ====================
-  float actual;      /* 实际值（反馈值） */
-  float Last_actual; /* 上一次实际值 */
-  float target;      /* 目标值（设定值） */
-  float Last_target; /* 上一次目标值 */
+  float actual;          /* 实际值（反馈值） */
+  float Last_actual;     /* 上一次实际值 */
+  float Last_actual_pre; /* 上上一次实际值（供增量式微分先行使用） */
+  float target;          /* 目标值（设定值） */
+  float Last_target;     /* 上一次目标值 */
 
   //* ==================== 误差计算缓存 ====================
   float Err;      /* 当前误差 e(k) = target - actual */
