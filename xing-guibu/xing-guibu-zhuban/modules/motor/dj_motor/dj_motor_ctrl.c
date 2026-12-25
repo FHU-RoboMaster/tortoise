@@ -157,9 +157,6 @@ err_t dj_motor_init(dj_motor_t *motor, dj_motor_bus_t *bus,
   if (bus->motor_count >= DJ_MOTOR_BUS_CAPACITY) {
     return FULL;
   }
-  if (motor->initialized) {
-    return STATE_ERR;
-  }
 
   // 根据设备 ID 推导路由
   dj_motor_route_t route;
@@ -173,11 +170,14 @@ err_t dj_motor_init(dj_motor_t *motor, dj_motor_bus_t *bus,
     return ARG_ERR;
   }
 
-  /* 同 bus 地址冲突：反馈 ID 或 (control_group, slot) 任一重复即拒绝 */
+  /* 同 bus 地址/实例冲突检测：不读取可能未初始化的 motor->initialized（避开 UB） */
   for (uint8_t index = 0U; index < bus->motor_count; ++index) {
     const dj_motor_t *existing = bus->motors[index];
     if (existing == NULL) {
       continue;
+    }
+    if (existing == motor) {
+      return STATE_ERR;
     }
     if (existing->route.feedback_id == route.feedback_id) {
       return ARG_ERR;
@@ -371,8 +371,8 @@ err_t dj_motor_get_feedback(const dj_motor_t *motor,
       (int64_t)raw_round * (int64_t)DJ_MOTOR_ENCODER_RESOLUTION +
       (int64_t)raw.encoder;
   if (motor->reversed) {
-    speed = (int16_t)(-speed);
-    current = (int16_t)(-current);
+    speed = (speed == INT16_MIN) ? INT16_MAX : (int16_t)(-speed);
+    current = (current == INT16_MIN) ? INT16_MAX : (int16_t)(-current);
     position = -position;
     if (position_deg > 0.0f) {
       position_deg = 360.0f - position_deg;
@@ -424,5 +424,5 @@ bool dj_motor_is_online(const dj_motor_t *motor, uint32_t now_tick,
   const uint32_t last_tick = motor->last_feedback_tick;
   taskEXIT_CRITICAL();
 
-  return valid && ((uint32_t)(now_tick - last_tick) <= timeout_ticks);
+  return valid && time_within_ms(now_tick, last_tick, timeout_ticks);
 }

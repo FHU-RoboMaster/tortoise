@@ -534,7 +534,9 @@ static void STM32_UART_EnsureRxRecoveryTimer(void) {
   } else {
     while (atomic_load(&rx_recovery_timer_state) == 1U) {
       if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
-        taskYIELD();
+        /* 不可使用 taskYIELD()：高优先级任务抢占正在创建定时器的低优先级任务时
+         * taskYIELD() 不会让出给低优先级任务，会引发优先级反转活锁。 */
+        vTaskDelay(1U);
       }
     }
   }
@@ -1397,7 +1399,8 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef* huart) {
         if (rx_stopped) {
           rx->rx_error_count_++;
           const uint32_t now = HAL_GetTick();
-          if ((now - rx->rx_err_window_tick_) >= BSP_UART_RX_ERR_WINDOW_MS) {
+          if (time_after_ms(now, rx->rx_err_window_tick_,
+                            BSP_UART_RX_ERR_WINDOW_MS - 1U)) {
             rx->rx_err_window_tick_ = now;
             rx->rx_err_burst_count_ = 0U;
           }

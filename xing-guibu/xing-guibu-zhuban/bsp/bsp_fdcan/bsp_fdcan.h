@@ -183,8 +183,8 @@ struct STM32FDCAN {
   STM32FDCAN_RxSubscriber_t
       subscribers_[STM32FDCAN_RX_SUBSCRIBER_CAPACITY];  //!< 固定容量订阅表
   uint8_t subscriber_count_;  //!< 已注册订阅者数量 [0, CAPACITY]
-  bool started_;              //!< true：已成功 Start，此后禁止再 SubscribeRx
-  err_t last_error_;          //!< 最近一次任务侧操作错误码（不与 RX ISR 混写）
+  volatile bool started_;     //!< true：已成功 Start，此后禁止再 SubscribeRx
+  volatile err_t last_error_; //!< 最近一次任务侧操作错误码（不与 RX ISR 混写）
   volatile err_t rx_last_error_;       //!< 最近一次 RX ISR 路径错误码
   volatile uint32_t rx_fifo_lost_count_;  //!< RX FIFO 溢出丢帧累计次数
   volatile uint32_t bus_off_count_;    //!< ISR 触发 Bus-Off 恢复累计次数

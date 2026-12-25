@@ -109,9 +109,9 @@ void MX_GPIO_Init(void)
   /*AnalogSwitch Config */
   HAL_SYSCFG_AnalogSwitchConfig(SYSCFG_SWITCH_PC3, SYSCFG_SWITCH_PC3_CLOSE);
 
-  /* EXTI interrupt init*/
+  /* EXTI interrupt init: ACC_INT/GYRO_INT (BMI088) 当前未使用，避免悬空中断触发。 */
   HAL_NVIC_SetPriority(EXTI15_10_IRQn, 5, 0);
-  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
+  HAL_NVIC_DisableIRQ(EXTI15_10_IRQn);
 
 }
 

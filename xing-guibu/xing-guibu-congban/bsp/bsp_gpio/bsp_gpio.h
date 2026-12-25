@@ -58,6 +58,7 @@ err_t GPIO_GetLastError(const GPIO* gpio);
 
 /* Called by the HAL EXTI callback and useful for tests or board glue. */
 void GPIO_DispatchInterrupt(uint16_t pin);
+void GPIO_DispatchInterruptState(uint16_t pin, bool active);
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin);
 void HAL_GPIO_EXTI_Rising_Callback(uint16_t GPIO_Pin);

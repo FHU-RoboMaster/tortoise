@@ -55,17 +55,17 @@ static void GPIO_SetError(GPIO* gpio, err_t error) {
 GPIO GPIO_Init(GPIO* gpio, GPIO_TypeDef* port, uint16_t pin, IRQn_Type irq) {
   GPIO empty = {0};
   const uint8_t line = GPIO_PinToLine(pin);
-  const uint8_t old_line =
-      (gpio != NULL) ? GPIO_PinToLine(gpio->pin) : GPIO_INVALID_LINE;
 
   if (gpio == NULL) {
     LOG_ERROR("GPIO", "初始化失败：对象为空");
     return empty;
   }
 
-  /* 对象重复使用时，先清除旧的 EXTI 映射。 */
-  if ((old_line != GPIO_INVALID_LINE) && (gpio_map[old_line] == gpio)) {
-    gpio_map[old_line] = NULL;
+  /* 对象重复使用时，遍历映射表清除旧绑定，避免读取可能未初始化的 gpio->pin（UB）。 */
+  for (uint8_t idx = 0U; idx < GPIO_LINE_COUNT; ++idx) {
+    if (gpio_map[idx] == gpio) {
+      gpio_map[idx] = NULL;
+    }
   }
 
   gpio->port = port;
@@ -271,7 +271,7 @@ err_t GPIO_GetLastError(const GPIO* gpio) {
  * @brief 根据 EXTI 线号查找对象并执行用户回调。
  * @param pin HAL 传入的 GPIO 引脚掩码。
  */
-void GPIO_DispatchInterrupt(uint16_t pin) {
+void GPIO_DispatchInterruptState(uint16_t pin, bool active) {
   const uint8_t line = GPIO_PinToLine(pin);
   if (line == GPIO_INVALID_LINE) {
     return;
@@ -280,7 +280,21 @@ void GPIO_DispatchInterrupt(uint16_t pin) {
   GPIO* gpio = gpio_map[line];
   /* 无映射或未注册回调时，忽略本次中断。 */
   if ((gpio != NULL) && (gpio->callback != NULL)) {
-    gpio->callback(gpio, true, gpio->callback_context);
+    gpio->callback(gpio, active, gpio->callback_context);
+  }
+}
+
+void GPIO_DispatchInterrupt(uint16_t pin) {
+  const uint8_t line = GPIO_PinToLine(pin);
+  if (line == GPIO_INVALID_LINE) {
+    return;
+  }
+
+  GPIO* gpio = gpio_map[line];
+  if ((gpio != NULL) && (gpio->callback != NULL)) {
+    const bool active =
+        (gpio->port != NULL) ? ((gpio->port->IDR & gpio->pin) != 0U) : true;
+    gpio->callback(gpio, active, gpio->callback_context);
   }
 }
 
@@ -291,10 +305,10 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 
 /** @brief HAL 上升沿 EXTI 回调入口。 */
 void HAL_GPIO_EXTI_Rising_Callback(uint16_t GPIO_Pin) {
-  GPIO_DispatchInterrupt(GPIO_Pin);
+  GPIO_DispatchInterruptState(GPIO_Pin, true);
 }
 
 /** @brief HAL 下降沿 EXTI 回调入口。 */
 void HAL_GPIO_EXTI_Falling_Callback(uint16_t GPIO_Pin) {
-  GPIO_DispatchInterrupt(GPIO_Pin);
+  GPIO_DispatchInterruptState(GPIO_Pin, false);
 }

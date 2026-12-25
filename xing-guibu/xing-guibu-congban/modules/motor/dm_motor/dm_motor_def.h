@@ -127,6 +127,7 @@ typedef struct motor {
   uint16_t last_p_int;         /**< 上一帧原始 16 bit 位置量化值 */
   int32_t position_wrap_count; /**< 原始方向下跨过 ±PMAX 边界的周期数 */
   uint32_t last_recover_tick;  /**< 上次发送清错/使能恢复帧的 HAL tick */
+  bool recover_attempted;      /**< 是否已发送过首次恢复帧（避免上电前 100ms 干等） */
   uint32_t tx_ok_count;        /**< 控制/特殊帧发送成功次数 */
   uint32_t tx_fail_count;      /**< 控制/特殊帧发送失败次数 */
 } motor_t;

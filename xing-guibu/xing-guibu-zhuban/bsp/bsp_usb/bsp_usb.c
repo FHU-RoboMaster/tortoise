@@ -9,6 +9,8 @@
 
 /* 主机打开 /dev/ttyACM* 拉高 DTR 后短暂等待 20ms 再发数，避开 stty 探测与 Linux open()->tcsetattr(-echo) 瞬态回显窗口。 */
 #define BSP_USB_DTR_SETTLE_MS (20U)
+/* USB CDC IN 传输超时阈值：若主机崩溃或停止读取导致 TxState 长期挂死，超时后自动 flush 端点恢复。 */
+#define BSP_USB_TX_TIMEOUT_MS (20U)
 
 extern USBD_HandleTypeDef hUsbDeviceHS;
 extern uint8_t UserTxBufferHS[APP_TX_DATA_SIZE];
@@ -111,20 +113,31 @@ bool STM32USB_IsHostReady(const STM32USB_t* self)
   if (!STM32USB_IsConfigured(self) || !BSP_USB_is_valid_id(self->id_)) {
     return false;
   }
-  if (stm32_usb_rx_seen[self->id_]) {
+
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const bool rx_seen = stm32_usb_rx_seen[self->id_];
+  const bool dtr_active = stm32_usb_dtr_active[self->id_];
+  const uint32_t dtr_tick = stm32_usb_dtr_tick[self->id_];
+  __set_PRIMASK(primask);
+
+  if (rx_seen) {
     return true;
   }
-  if (!stm32_usb_dtr_active[self->id_]) {
+  if (!dtr_active) {
     return false;
   }
-  return ((uint32_t)(HAL_GetTick() - stm32_usb_dtr_tick[self->id_]) >=
-          BSP_USB_DTR_SETTLE_MS);
+  return time_after_ms(HAL_GetTick(), dtr_tick, BSP_USB_DTR_SETTLE_MS - 1U);
 }
 
 err_t STM32USB_Write(STM32USB_t* self, const uint8_t* data, size_t size)
 {
   if ((self == NULL) || (data == NULL) || (self->usb_handle_ == NULL)) {
     return PTR_NULL;
+  }
+  if (__get_IPSR() != 0U) {
+    self->last_error_ = NOT_SUPPORT;
+    return NOT_SUPPORT;
   }
   if (size == 0U) {
     self->last_error_ = SIZE_ERR;
@@ -134,7 +147,9 @@ err_t STM32USB_Write(STM32USB_t* self, const uint8_t* data, size_t size)
     self->last_error_ = OUT_OF_RANGE;
     return self->last_error_;
   }
+
   err_t result = OK;
+  const uint32_t now_ms = HAL_GetTick();
   taskENTER_CRITICAL();
   if (!STM32USB_IsConfigured(self)) {
     result = STATE_ERR;
@@ -144,7 +159,13 @@ err_t STM32USB_Write(STM32USB_t* self, const uint8_t* data, size_t size)
     if (cdc == NULL) {
       result = STATE_ERR;
     } else if (cdc->TxState != 0U) {
-      result = BUSY;
+      if (time_after_ms(now_ms, self->tx_start_tick_, BSP_USB_TX_TIMEOUT_MS)) {
+        /* 主机端未及时取走上一包 IN 数据，刷新 IN 端点并回收 TxState，避免永久挂死 BUSY。 */
+        (void)USBD_LL_FlushEP(self->usb_handle_, CDC_IN_EP);
+        cdc->TxState = 0U;
+      } else {
+        result = BUSY;
+      }
     }
 
     if (result == OK) {

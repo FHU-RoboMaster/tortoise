@@ -341,24 +341,42 @@ err_t clear_err(STM32FDCAN_t *hfdcan, uint16_t motor_id, uint16_t mode_id) {
  */
 err_t mit_ctrl(STM32FDCAN_t *hfdcan, motor_t *motor, uint16_t motor_id, float pos,
                float vel, float kp, float kd, float tor) {
+  if ((hfdcan == NULL) || (motor == NULL)) {
+    return PTR_NULL;
+  }
+  if ((motor->tmp.PMAX <= 0.0f) || (motor->tmp.VMAX <= 0.0f) ||
+      (motor->tmp.TMAX <= 0.0f)) {
+    return ARG_ERR;
+  }
+
   uint8_t data[8];
-  uint16_t pos_tmp, vel_tmp, kp_tmp, kd_tmp, tor_tmp;
-  uint16_t id = motor_id + MIT_MODE;
+  const uint16_t id = (uint16_t)(motor_id + MIT_MODE);
 
-  pos_tmp = float_to_uint(pos, -motor->tmp.PMAX, motor->tmp.PMAX, 16);
-  vel_tmp = float_to_uint(vel, -motor->tmp.VMAX, motor->tmp.VMAX, 12);
-  tor_tmp = float_to_uint(tor, -motor->tmp.TMAX, motor->tmp.TMAX, 12);
-  kp_tmp = float_to_uint(kp, KP_MIN, KP_MAX, 12);
-  kd_tmp = float_to_uint(kd, KD_MIN, KD_MAX, 12);
+  const uint16_t pos_tmp =
+      (uint16_t)((unsigned)float_to_uint(pos, -motor->tmp.PMAX, motor->tmp.PMAX,
+                                         16) &
+                 0xFFFFU);
+  const uint16_t vel_tmp =
+      (uint16_t)((unsigned)float_to_uint(vel, -motor->tmp.VMAX, motor->tmp.VMAX,
+                                         12) &
+                 0x0FFFU);
+  const uint16_t tor_tmp =
+      (uint16_t)((unsigned)float_to_uint(tor, -motor->tmp.TMAX, motor->tmp.TMAX,
+                                         12) &
+                 0x0FFFU);
+  const uint16_t kp_tmp =
+      (uint16_t)((unsigned)float_to_uint(kp, KP_MIN, KP_MAX, 12) & 0x0FFFU);
+  const uint16_t kd_tmp =
+      (uint16_t)((unsigned)float_to_uint(kd, KD_MIN, KD_MAX, 12) & 0x0FFFU);
 
-  data[0] = (pos_tmp >> 8);
-  data[1] = pos_tmp;
-  data[2] = (vel_tmp >> 4);
-  data[3] = ((vel_tmp & 0xF) << 4) | (kp_tmp >> 8);
-  data[4] = kp_tmp;
-  data[5] = (kd_tmp >> 4);
-  data[6] = ((kd_tmp & 0xF) << 4) | (tor_tmp >> 8);
-  data[7] = tor_tmp;
+  data[0] = (uint8_t)(pos_tmp >> 8U);
+  data[1] = (uint8_t)(pos_tmp & 0xFFU);
+  data[2] = (uint8_t)(vel_tmp >> 4U);
+  data[3] = (uint8_t)(((vel_tmp & 0x0FU) << 4U) | ((kp_tmp >> 8U) & 0x0FU));
+  data[4] = (uint8_t)(kp_tmp & 0xFFU);
+  data[5] = (uint8_t)(kd_tmp >> 4U);
+  data[6] = (uint8_t)(((kd_tmp & 0x0FU) << 4U) | ((tor_tmp >> 8U) & 0x0FU));
+  data[7] = (uint8_t)(tor_tmp & 0xFFU);
 
   return STM32FDCAN_SendStd(hfdcan, id, data, 8U);
 }
@@ -440,10 +458,19 @@ err_t psi_ctrl(STM32FDCAN_t *hfdcan, uint16_t motor_id, float pos, float vel,
   uint8_t *pbuf, *vbuf, *ibuf;
   uint8_t data[8];
 
-  uint16_t u16_vel = vel * 100;
-  uint16_t u16_cur = cur * 10000;
+  /* 协议要求无符号定点幅值，先取绝对值并钳位到 [0, 65535] 避免负值转 uint16 UB。 */
+  float scaled_vel = isfinite(vel) ? (fabsf(vel) * 100.0f) : 0.0f;
+  float scaled_cur = isfinite(cur) ? (fabsf(cur) * 10000.0f) : 0.0f;
+  if (scaled_vel > 65535.0f) {
+    scaled_vel = 65535.0f;
+  }
+  if (scaled_cur > 65535.0f) {
+    scaled_cur = 65535.0f;
+  }
+  uint16_t u16_vel = (uint16_t)scaled_vel;
+  uint16_t u16_cur = (uint16_t)scaled_cur;
 
-  id = motor_id + PSI_MODE;
+  id = (uint16_t)(motor_id + PSI_MODE);
   pbuf = (uint8_t *)&pos;
   vbuf = (uint8_t *)&u16_vel;
   ibuf = (uint8_t *)&u16_cur;
@@ -472,10 +499,10 @@ err_t psi_ctrl(STM32FDCAN_t *hfdcan, uint16_t motor_id, float pos, float vel,
  * 高 3 bit、读取命令字 0x33 和寄存器编号。寄存器结果由控制层的参数快照流程接收。
  */
 void read_motor_data(STM32FDCAN_t *hfdcan, uint16_t id, uint8_t rid) {
-  uint8_t can_id_l = id & 0xFF;        // 标准帧 ID 的低 8 bit
-  uint8_t can_id_h = (id >> 8) & 0x07; // 标准帧 ID 的高 3 bit
+  const uint8_t can_id_l = (uint8_t)(id & 0xFFU);
+  const uint8_t can_id_h = (uint8_t)((id >> 8U) & 0x07U);
 
-  uint8_t data[4] = {can_id_l, can_id_h, 0x33, rid};
+  uint8_t data[4] = {can_id_l, can_id_h, 0x33U, rid};
   (void)STM32FDCAN_SendStd(hfdcan, 0x7FFU, data, 4U);
 }
 
@@ -487,32 +514,31 @@ void read_motor_data(STM32FDCAN_t *hfdcan, uint16_t id, uint8_t rid) {
  * 命令统一发送到 0x7FF，数据区为 {ID低8位, ID高3位, 0xCC, 0x00}。
  */
 void read_motor_ctrl_fbdata(STM32FDCAN_t *hfdcan, uint16_t id) {
-  uint8_t can_id_l = id & 0xFF;        // 标准帧 ID 的低 8 bit
-  uint8_t can_id_h = (id >> 8) & 0x07; // 标准帧 ID 的高 3 bit
+  const uint8_t can_id_l = (uint8_t)(id & 0xFFU);
+  const uint8_t can_id_h = (uint8_t)((id >> 8U) & 0x07U);
 
-  uint8_t data[4] = {can_id_l, can_id_h, 0xCC, 0x00};
+  uint8_t data[4] = {can_id_l, can_id_h, 0xCCU, 0x00U};
   (void)STM32FDCAN_SendStd(hfdcan, 0x7FFU, data, 4U);
 }
 
 /**
  * @brief 发送 32 bit 寄存器写入命令。
  * @param hcan 已初始化的 BSP CAN 设备。
- * @param id 目标电机 ID。
+ * @param id 目标电机的 11 bit 标准帧 ID。
  * @param rid 待写入的寄存器编号。
  * @param d0 写入值的最低有效字节。
  * @param d1 写入值的次低字节。
  * @param d2 写入值的次高字节。
  * @param d3 写入值的最高有效字节。
  *
- * 命令统一发送到 0x7FF，数据区为 {ID低4位, ID次低4位, 0x55, rid, d0～d3}。
- * 这里的 ID 拆分方式是当前写寄存器协议实现，与读取命令使用的低8位/高3位形式不同。
+ * 命令统一发送到 0x7FF，数据区为 {ID低8位, ID高3位, 0x55, rid, d0～d3}。
  */
 void write_motor_data(STM32FDCAN_t *hfdcan, uint16_t id, uint8_t rid, uint8_t d0,
                       uint8_t d1, uint8_t d2, uint8_t d3) {
-  uint8_t can_id_l = id & 0x0F;
-  uint8_t can_id_h = (id >> 4) & 0x0F;
+  const uint8_t can_id_l = (uint8_t)(id & 0xFFU);
+  const uint8_t can_id_h = (uint8_t)((id >> 8U) & 0x07U);
 
-  uint8_t data[8] = {can_id_l, can_id_h, 0x55, rid, d0, d1, d2, d3};
+  uint8_t data[8] = {can_id_l, can_id_h, 0x55U, rid, d0, d1, d2, d3};
   (void)STM32FDCAN_SendStd(hfdcan, 0x7FFU, data, 8U);
 }
 
@@ -525,9 +551,10 @@ void write_motor_data(STM32FDCAN_t *hfdcan, uint16_t id, uint8_t rid, uint8_t d0
  * 命令统一发送到 0x7FF，数据区固定为 {ID低8位, ID高3位, 0xAA, 0x01}。
  */
 void save_motor_data(STM32FDCAN_t *hfdcan, uint16_t id, uint8_t rid) {
-  uint8_t can_id_l = id & 0xFF;        // 标准帧 ID 的低 8 bit
-  uint8_t can_id_h = (id >> 8) & 0x07; // 标准帧 ID 的高 3 bit
+  (void)rid;
+  const uint8_t can_id_l = (uint8_t)(id & 0xFFU);
+  const uint8_t can_id_h = (uint8_t)((id >> 8U) & 0x07U);
 
-  uint8_t data[4] = {can_id_l, can_id_h, 0xAA, 0x01};
+  uint8_t data[4] = {can_id_l, can_id_h, 0xAAU, 0x01U};
   (void)STM32FDCAN_SendStd(hfdcan, 0x7FFU, data, 4U);
 }

@@ -35,7 +35,7 @@ err_t dm_motor_bus_init(dm_motor_bus_t *bus, STM32FDCAN_t *fdcan) {
   if ((bus == NULL) || (fdcan == NULL)) {
     return PTR_NULL;
   }
-  if (bus->initialized || fdcan->started_) {
+  if (fdcan->started_) {
     return STATE_ERR;
   }
 
@@ -56,8 +56,7 @@ err_t dm_motor_init(motor_t *motor, dm_motor_bus_t *bus, uint16_t motor_id,
   if ((motor == NULL) || (bus == NULL)) {
     return PTR_NULL;
   }
-  if (!bus->initialized || (bus->fdcan == NULL) || bus->fdcan->started_ ||
-      motor->initialized) {
+  if (!bus->initialized || (bus->fdcan == NULL) || bus->fdcan->started_) {
     return STATE_ERR;
   }
   if ((mode < mit_mode) || (mode > psi_mode)) {
@@ -71,6 +70,9 @@ err_t dm_motor_init(motor_t *motor, dm_motor_bus_t *bus, uint16_t motor_id,
     return FULL;
   }
   for (uint8_t i = 0; i < bus->count; ++i) {
+    if (bus->motors[i] == motor) {
+      return STATE_ERR;
+    }
     if ((bus->motors[i]->id == motor_id) ||
         (bus->motors[i]->mst_id == mst_id)) {
       return ARG_ERR;
@@ -128,7 +130,7 @@ bool dm_motor_get_valid_feedback(const motor_t *motor,
     return false;
   }
   if (!feedback->valid ||
-      ((uint32_t)(now_tick - feedback->last_feedback_tick) > timeout_ticks)) {
+      time_after_ms(now_tick, feedback->last_feedback_tick, timeout_ticks)) {
     return false;
   }
   return isfinite(feedback->para.pos) && isfinite(feedback->para.vel) &&
@@ -190,7 +192,7 @@ err_t dm_motor_set_mit_torque(motor_t *motor, float torque) {
   }
   motor->ctrl.pos_set = 0.0f;
   motor->ctrl.vel_set = 0.0f;
-  motor->ctrl.tor_set = torque;
+  motor->ctrl.tor_set = abs_clampf(torque, motor->tmp.TMAX);
   motor->ctrl.cur_set = 0.0f;
   motor->ctrl.kp_set = 0.0f;
   motor->ctrl.kd_set = 0.0f;
@@ -199,15 +201,26 @@ err_t dm_motor_set_mit_torque(motor_t *motor, float torque) {
 
 bool dm_motor_is_online(const motor_t *motor, uint32_t now_tick,
                         uint32_t timeout_ticks) {
-  if ((motor == NULL) || !motor->initialized || !motor->feedback_valid) {
+  if ((motor == NULL) || !motor->initialized) {
     return false;
   }
-  return (uint32_t)(now_tick - motor->last_feedback_tick) <= timeout_ticks;
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const bool valid = motor->feedback_valid;
+  const uint32_t last_tick = motor->last_feedback_tick;
+  __set_PRIMASK(primask);
+  return valid && time_within_ms(now_tick, last_tick, timeout_ticks);
 }
 
 bool dm_motor_is_enabled(const motor_t *motor) {
-  return (motor != NULL) && motor->initialized &&
-         (motor->para.state == DM_MOTOR_STATE_ENABLED);
+  if ((motor == NULL) || !motor->initialized) {
+    return false;
+  }
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const int state = motor->para.state;
+  __set_PRIMASK(primask);
+  return (state == DM_MOTOR_STATE_ENABLED);
 }
 
 bool dm_motor_ensure_enabled(motor_t *motor, uint32_t now_tick,
@@ -217,14 +230,20 @@ bool dm_motor_ensure_enabled(motor_t *motor, uint32_t now_tick,
     return false;
   }
 
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
   const int state = motor->para.state;
+  __set_PRIMASK(primask);
+
   if (state == DM_MOTOR_STATE_ENABLED) {
     return true;
   }
-  if ((uint32_t)(now_tick - motor->last_recover_tick) < retry_ms) {
+  if (motor->recover_attempted &&
+      ((int32_t)(now_tick - motor->last_recover_tick) < (int32_t)retry_ms)) {
     return false;
   }
   motor->last_recover_tick = now_tick;
+  motor->recover_attempted = true;
   if (state >= DM_MOTOR_STATE_FAULT_MIN) {
     (void)dm_motor_clear_err(motor->bus->fdcan, motor);
   } else {

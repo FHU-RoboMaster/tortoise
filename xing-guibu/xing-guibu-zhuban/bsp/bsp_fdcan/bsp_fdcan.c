@@ -929,6 +929,9 @@ err_t STM32FDCAN_SetConfig(STM32FDCAN_t* self, const BSP_FDCAN_Config_t* cfg) {
   uint32_t wait_count = 0U;
   while ((can->CCCR & FDCAN_CCCR_INIT) == 0U) {
     if (++wait_count > BSP_FDCAN_INIT_TIMEOUT_LOOP) {
+      if (was_running) {
+        self->started_ = false;
+      }
       self->last_error_ = TIMEOUT;
       return self->last_error_;
     }
@@ -1063,10 +1066,12 @@ err_t STM32FDCAN_SetConfig(STM32FDCAN_t* self, const BSP_FDCAN_Config_t* cfg) {
   }
 #endif
 
-  /* 6. 若重配前已运行，重新启动并恢复中断通知；否则保持 READY 状态。 */
+  /* 6. 若重配前已运行，重新启动并恢复中断通知；否则清除 CCE 并保持 READY 状态。 */
   if (was_running) {
     self->last_error_ = BSP_FDCAN_start_handle(hfdcan);
+    self->started_ = (self->last_error_ == OK);
   } else {
+    CLEAR_BIT(can->CCCR, FDCAN_CCCR_CCE);
     self->last_error_ = OK;
   }
 

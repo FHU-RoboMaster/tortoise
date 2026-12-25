@@ -327,7 +327,7 @@ USBD_StatusTypeDef USBD_LL_Init(USBD_HandleTypeDef *pdev)
 {
   /* Init USB Ip. */
   if (pdev->id == DEVICE_HS) {
-  /* .axi_ram 为 NOLOAD 段，初始化前先清零句柄避免残留脏数据。 */
+  /* 初始化前先清零句柄，避免异常复位或重入残留脏数据。 */
   memset(&hpcd_USB_OTG_HS, 0, sizeof(hpcd_USB_OTG_HS));
   /* Link the driver to the stack. */
   hpcd_USB_OTG_HS.pData = pdev;
@@ -631,9 +631,12 @@ USBD_StatusTypeDef USBD_LL_SetTestMode(USBD_HandleTypeDef *pdev, uint8_t testmod
   */
 void *USBD_static_malloc(uint32_t size)
 {
-  UNUSED(size);
   static uint32_t mem[(sizeof(USBD_CDC_HandleTypeDef)/4)+1]
-      __attribute__((section(".axi_ram"), aligned(32))); /* AXI SRAM + 32B aligned for H7 USB DMA */
+      __attribute__((section(".axi_ram"), aligned(32))); /* AXI SRAM + 32B aligned */
+  if (size > sizeof(mem))
+  {
+    return NULL;
+  }
   memset(mem, 0, sizeof(mem));
   return mem;
 }
