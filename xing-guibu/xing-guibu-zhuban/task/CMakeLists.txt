@@ -1,5 +1,4 @@
 set(_task_sources
-    ${CMAKE_CURRENT_LIST_DIR}/game_task/game_task.c
     ${CMAKE_CURRENT_LIST_DIR}/dr16_task/dr16_task.c
     ${CMAKE_CURRENT_LIST_DIR}/imu_485_task/imu_485_task.c
     ${CMAKE_CURRENT_LIST_DIR}/chassis_task/chassis_task.c
@@ -12,7 +11,6 @@ set(_task_sources
 target_sources(${PROJECT_NAME} PRIVATE ${_task_sources})
 
 target_include_directories(${PROJECT_NAME} PRIVATE
-    ${CMAKE_CURRENT_LIST_DIR}/game_task
     ${CMAKE_CURRENT_LIST_DIR}/dr16_task
     ${CMAKE_CURRENT_LIST_DIR}/imu_485_task
     ${CMAKE_CURRENT_LIST_DIR}/chassis_task

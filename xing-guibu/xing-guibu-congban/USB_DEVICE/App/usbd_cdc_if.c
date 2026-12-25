@@ -23,7 +23,7 @@
 
 /* USER CODE BEGIN INCLUDE */
 #include <string.h>
-#include "bsp_usb.h"
+/* 从板不启用 USB CDC 视觉链路，无需链接 bsp_usb。 */
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -164,7 +164,6 @@ static int8_t CDC_Init_HS(void)
   /* Set Application Buffers */
   USBD_CDC_SetTxBuffer(&hUsbDeviceHS, UserTxBufferHS, 0);
   USBD_CDC_SetRxBuffer(&hUsbDeviceHS, UserRxBufferHS);
-  STM32USB_HandleLineState(&hUsbDeviceHS, false);
   return (USBD_OK);
   /* USER CODE END 8 */
 }
@@ -177,7 +176,6 @@ static int8_t CDC_Init_HS(void)
 static int8_t CDC_DeInit_HS(void)
 {
   /* USER CODE BEGIN 9 */
-  STM32USB_HandleLineState(&hUsbDeviceHS, false);
   return (USBD_OK);
   /* USER CODE END 9 */
 }
@@ -244,12 +242,8 @@ static int8_t CDC_Control_HS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
     break;
 
   case CDC_SET_CONTROL_LINE_STATE:
-    /* usbd_cdc.c 对 wLength==0 的类请求会把 USBD_SetupReqTypedef* 作为 pbuf 传入，bit0 为 DTR。 */
-    if (pbuf != NULL) {
-      const USBD_SetupReqTypedef *req = (const USBD_SetupReqTypedef *)pbuf;
-      const bool dtr_active = (req->wValue & 0x0001U) != 0U;
-      STM32USB_HandleLineState(&hUsbDeviceHS, dtr_active);
-    }
+    UNUSED(pbuf);
+    UNUSED(length);
     break;
 
   case CDC_SEND_BREAK:
@@ -282,9 +276,7 @@ static int8_t CDC_Control_HS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
 static int8_t CDC_Receive_HS(uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 11 */
-  if ((Buf != NULL) && (Len != NULL) && (*Len > 0U)) {
-    STM32USB_HandleRxData(&hUsbDeviceHS, Buf, (size_t)(*Len));
-  }
+  UNUSED(Len);
   USBD_CDC_SetRxBuffer(&hUsbDeviceHS, &Buf[0]);
   USBD_CDC_ReceivePacket(&hUsbDeviceHS);
   return (USBD_OK);
@@ -343,7 +335,6 @@ static int8_t CDC_TransmitCplt_HS(uint8_t *Buf, uint32_t *Len, uint8_t epnum)
   UNUSED(Buf);
   UNUSED(Len);
   UNUSED(epnum);
-  STM32USB_HandleTxComplete(&hUsbDeviceHS);
   /* USER CODE END 14 */
   return result;
 }

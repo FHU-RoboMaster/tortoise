@@ -20,13 +20,8 @@
 #include "main.h"
 #include "FreeRTOS.h"
 #include "cmsis_os2.h"
-#include "adc.h"
-#include "bdma.h"
-#include "dac.h"
 #include "dma.h"
 #include "fdcan.h"
-#include "spi.h"
-#include "tim.h"
 #include "usart.h"
 #include "usb_device.h"
 #include "gpio.h"
@@ -111,31 +106,19 @@ int main(void)
 
   /* USER CODE END SysInit */
 
-  /* Initialize all configured peripherals */
+  /* Initialize main-board peripherals only (FDCAN1/3, USB CDC, UART5 DR16, USART2 IMU). */
   MX_GPIO_Init();
   MX_DMA_Init();
-  MX_BDMA_Init();
-  MX_ADC1_Init();
   MX_FDCAN1_Init();
-  MX_FDCAN2_Init();
   MX_FDCAN3_Init();
-#ifdef BOARD_IS_MAIN
   MX_USB_DEVICE_Init();
-#endif
-  MX_DAC1_Init();
-  MX_SPI2_Init();
-  MX_TIM1_Init();
-  MX_TIM3_Init();
-  MX_SPI6_Init();
-  MX_TIM2_Init();
   MX_UART5_Init();
-  MX_UART7_Init();
-  MX_USART1_UART_Init();
   MX_USART2_UART_Init();
-  MX_USART3_UART_Init();
-  MX_USART10_UART_Init();
   /* USER CODE BEGIN 2 */
-  DWT_Init(520U);
+  /* 防御性关闭未使用的 BMI088 外部中断线，防止 CubeMX 重新生成后误触发。 */
+  HAL_NVIC_DisableIRQ(EXTI15_10_IRQn);
+  /* 调试/装车阶段暂不开启硬件 IWDG；正式上场部署前需启用独立看门狗。 */
+  DWT_Init(HAL_RCC_GetSysClockFreq() / 1000000U);
   (void)BSPLogInit();
   can_device_Init();
   /* USER CODE END 2 */

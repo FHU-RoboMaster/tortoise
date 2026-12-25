@@ -16,8 +16,4 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/bsp_usb
     ${CMAKE_CURRENT_LIST_DIR}/dwt
     ${CMAKE_CURRENT_LIST_DIR}/log
-
-    # ${CMAKE_CURRENT_LIST_DIR}/bsp_can
-    # ${CMAKE_CURRENT_LIST_DIR}/bsp_iic
-    # ${CMAKE_CURRENT_LIST_DIR}/bsp_usb
 )
