@@ -353,7 +353,9 @@ void imu_485_data_unpack(const uint8_t *pData)
   }
   RM_UNUSED(n);
 
+  taskENTER_CRITICAL();
   imu485_apply_data(&imu_485, (imu485_rid_t)fr.rid, vals);
+  taskEXIT_CRITICAL();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -898,6 +900,44 @@ bool imu_485_is_stale(const IMU485_t *self, uint32_t now_ms,
   return time_after_ms(now_ms, newest, limit);
 }
 
+bool imu_485_rids_fresh(const IMU485_t *self, uint16_t required_mask,
+                        uint32_t now_ms, uint32_t max_age_ms)
+{
+  if ((self == NULL) || (required_mask == 0u)) {
+    return false;
+  }
+
+  imu485_meta_t meta;
+  bool online = false;
+  taskENTER_CRITICAL();
+  online = self->online_;
+  meta = self->meta;
+  taskEXIT_CRITICAL();
+
+  if (!online || ((meta.valid & required_mask) != required_mask)) {
+    return false;
+  }
+
+  const uint32_t limit = (max_age_ms > 0u) ? max_age_ms : self->cfg.stale_ms;
+  if (((required_mask & IMU485_VALID_ACCEL) != 0u) &&
+      !time_within_ms(now_ms, meta.t_accel_ms, limit)) {
+    return false;
+  }
+  if (((required_mask & IMU485_VALID_GYRO) != 0u) &&
+      !time_within_ms(now_ms, meta.t_gyro_ms, limit)) {
+    return false;
+  }
+  if (((required_mask & IMU485_VALID_EULER) != 0u) &&
+      !time_within_ms(now_ms, meta.t_euler_ms, limit)) {
+    return false;
+  }
+  if (((required_mask & IMU485_VALID_QUAT) != 0u) &&
+      !time_within_ms(now_ms, meta.t_quat_ms, limit)) {
+    return false;
+  }
+  return true;
+}
+
 static uint32_t imu485_calc_wait_ms(const IMU485_t *self, uint32_t now_ms,
                                     uint32_t offline_ms)
 {
@@ -958,7 +998,10 @@ void imu_485_update(IMU485_t *self, uint32_t timeout_ms)
   uint32_t now_ms = imu485_now_ms();
   imu485_drain_ring(self, now_ms);
   imu485_poll(self, now_ms);
-  self->online_ = !imu_485_is_stale(self, now_ms, offline_ms);
+  const bool online_pre = !imu_485_is_stale(self, now_ms, offline_ms);
+  taskENTER_CRITICAL();
+  self->online_ = online_pre;
+  taskEXIT_CRITICAL();
 
   const uint32_t wait_ms = imu485_calc_wait_ms(self, now_ms, offline_ms);
   if (wait_ms > 0u) {
@@ -970,7 +1013,10 @@ void imu_485_update(IMU485_t *self, uint32_t timeout_ms)
   now_ms = imu485_now_ms();
   imu485_drain_ring(self, now_ms);
   imu485_poll(self, now_ms);
-  self->online_ = !imu_485_is_stale(self, now_ms, offline_ms);
+  const bool online_post = !imu_485_is_stale(self, now_ms, offline_ms);
+  taskENTER_CRITICAL();
+  self->online_ = online_post;
+  taskEXIT_CRITICAL();
 
   if (STM32UART_GetLastError(&self->uart_) != OK) {
     taskENTER_CRITICAL();

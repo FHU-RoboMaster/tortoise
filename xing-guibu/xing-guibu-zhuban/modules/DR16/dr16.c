@@ -198,9 +198,20 @@ void DR16_Update(DR16_t *self, uint32_t timeout_ms) {
     return;
   }
 
+  /* 若当前在线，按剩余超时窗口等待；避免通知合并导致的立即返回误判离线。 */
+  uint32_t wait_ms = (timeout_ms > 0U) ? timeout_ms : 1U;
+  if (self->online_) {
+    const int32_t elapsed = (int32_t)(HAL_GetTick() - self->last_rx_ms_);
+    if (elapsed >= (int32_t)timeout_ms) {
+      wait_ms = 1U;
+    } else if (elapsed > 0) {
+      wait_ms = timeout_ms - (uint32_t)elapsed;
+    }
+  }
+
   uint32_t notify_value = 0;
   (void)xTaskNotifyWait(0U, SIGNAL_DR16_RAW_REDY,
-                       &notify_value, pdMS_TO_TICKS(timeout_ms));
+                        &notify_value, pdMS_TO_TICKS(wait_ms));
 
   /* 标志检查、快照复制和标志清除必须一起完成，防止接收 ISR
    * 在复制过程中改写快照，或其新帧标志被任务误清除。 */
@@ -212,11 +223,13 @@ void DR16_Update(DR16_t *self, uint32_t timeout_ms) {
   }
   taskEXIT_CRITICAL();
 
+  const uint32_t now_ms = HAL_GetTick();
   if (ready) {
     cmd_rc_t parsed;
     if (DR16_ParseRc(&self->dr16_data_, &parsed) == OK) {
       taskENTER_CRITICAL();
       self->dr16_cmd = parsed;
+      self->last_rx_ms_ = now_ms;
       self->online_ = true;
       taskEXIT_CRITICAL();
     } else {
@@ -226,7 +239,9 @@ void DR16_Update(DR16_t *self, uint32_t timeout_ms) {
       memset(&self->dr16_cmd, 0, sizeof(self->dr16_cmd));
       taskEXIT_CRITICAL();
     }
-  } else {
+  } else if (!self->online_ ||
+             time_after_ms(now_ms, self->last_rx_ms_, timeout_ms)) {
+    /* 仅当真正超过 timeout_ms 未收到合法帧时才置离线，屏蔽合并通知造成的假离线。 */
     taskENTER_CRITICAL();
     self->online_ = false;
     memset(&self->dr16_cmd, 0, sizeof(self->dr16_cmd));

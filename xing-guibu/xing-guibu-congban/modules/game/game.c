@@ -463,7 +463,10 @@ bool remote_process(uint8_t *data, CommuniCateTypeDef *out_data)
 err_t Game_Init(Game_t *self, UART_HandleTypeDef *uart_handle,
                 CommuniCateTypeDef *target)
 {
-  if (self == NULL) {
+  if ((self == NULL) || (target == NULL)) {
+    if (self != NULL) {
+      self->init_error_ = PTR_NULL;
+    }
     return PTR_NULL;
   }
 
@@ -476,10 +479,6 @@ err_t Game_Init(Game_t *self, UART_HandleTypeDef *uart_handle,
       (BSP_UART_RawData_t){game_rx_dma_buff_, sizeof(game_rx_dma_buff_)},
       Game_RxCallback);
   instance_ = self;
-
-  if (target == NULL) {
-    self->init_error_ = PTR_NULL;
-  }
 
   return self->init_error_;
 }
@@ -517,11 +516,9 @@ void Game_Update(Game_t *self, uint32_t timeout_ms)
   taskENTER_CRITICAL();
   const bool reset_stash = game_stash_reset_pending_;
   game_stash_reset_pending_ = false;
-  if (reset_stash) {
-    self->rx_tail = self->rx_head;
-  }
   taskEXIT_CRITICAL();
   if (reset_stash) {
+    /* 仅丢弃误码前的残留半包 stash，保留误码恢复后刚刚入队的新有效字节。 */
     Game_ResetStash(self);
   }
 

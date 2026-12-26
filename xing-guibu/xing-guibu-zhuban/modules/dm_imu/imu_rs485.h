@@ -273,6 +273,9 @@ void imu_485_update(IMU485_t *self, uint32_t timeout_ms);
 void imu_485_enable_auto_cycle(IMU485_t *self, bool enable);
 bool imu_485_is_stale(const IMU485_t *self, uint32_t now_ms,
                       uint32_t max_age_ms);
+/** 检查 required_mask 指定的所有 RID 是否均已收到且在 max_age_ms 内新鲜，防止单 RID 遮蔽。 */
+bool imu_485_rids_fresh(const IMU485_t *self, uint16_t required_mask,
+                        uint32_t now_ms, uint32_t max_age_ms);
 /** 临界区安全拷贝最新 IMU 姿态与元信息快照；返回当前 online_ 状态。 */
 bool imu_485_get_snapshot(const IMU485_t *self, dm_imu_t_t *data_out,
                           imu485_meta_t *meta_out);

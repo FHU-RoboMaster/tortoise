@@ -56,6 +56,7 @@ typedef struct {
   BaseType_t switch_required;    //! 预留状态切换标志
   cmd_rc_t dr16_cmd;             //! 解析后的遥控器命令
   bool online_;                  //! 最近周期是否收到并解析到合法帧
+  uint32_t last_rx_ms_;          //! 最近一次成功解析合法帧的 HAL tick
   STM32UART_t uart_;             //! UART DMA 接收通道
   err_t init_error_;             //! BSP 初始化结果，Start 前保留
   dr16_data_t dr16_data_;        //! 最近一次原始帧快照
