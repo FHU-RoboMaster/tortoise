@@ -18,6 +18,8 @@ extern "C" {
 
 /** 使能/清错恢复帧的最小发送间隔（ms），避免故障时每拍刷 CAN。 */
 #define DM_MOTOR_ENABLE_RETRY_MS (100U)
+/** 使能状态缓存信任窗口（ms）；超期无反馈时不信旧 state==1，重发使能帧唤醒回包。 */
+#define DM_MOTOR_FEEDBACK_FRESH_MS (20U)
 
 /** 一条物理 FDCAN 上的达妙电机注册表。 */
 typedef struct dm_motor_bus {
@@ -64,9 +66,10 @@ bool dm_motor_is_online(const motor_t *motor, uint32_t now_tick,
 /** 读取反馈中的电机状态，判断是否处于使能态（state == 1）。 */
 bool dm_motor_is_enabled(const motor_t *motor);
 
-/** 确保电机处于使能态：state==1 直接返回 true；故障态发送清错，
- *  未使能态发送使能；同一电机两次恢复帧至少间隔 retry_ms。
- *  @return 当前是否已确认使能（发帧后需等反馈确认，本拍返回 false）。 */
+/** 确保电机处于使能态：仅当反馈新鲜（<= DM_MOTOR_FEEDBACK_FRESH_MS）且
+ *  state==1 才返回 true；反馈新鲜且处于故障态时发送清错，其余情况（含失联后
+ *  缓存过期）限速发送使能帧唤醒回包；同一电机两次恢复帧至少间隔 retry_ms。
+ *  @return 当前是否已确认新鲜使能（发帧后需等反馈确认，本拍返回 false）。 */
 bool dm_motor_ensure_enabled(motor_t *motor, uint32_t now_tick,
                              uint32_t retry_ms);
 

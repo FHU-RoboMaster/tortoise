@@ -41,7 +41,12 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN PV */
-
+/* CPU 异常故障寄存器快照：发生 HardFault/MemManage/BusFault/UsageFault 时锁存便于调试器直接读取。 */
+__attribute__((used)) volatile uint32_t g_cpu_fault_type = 0U;
+__attribute__((used)) volatile uint32_t g_cpu_fault_cfsr = 0U;
+__attribute__((used)) volatile uint32_t g_cpu_fault_hfsr = 0U;
+__attribute__((used)) volatile uint32_t g_cpu_fault_mmfar = 0U;
+__attribute__((used)) volatile uint32_t g_cpu_fault_bfar = 0U;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -51,7 +56,15 @@
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
+static void cpu_capture_fault_regs(uint32_t fault_type)
+{
+  __disable_irq();
+  g_cpu_fault_type = fault_type;
+  g_cpu_fault_cfsr = SCB->CFSR;
+  g_cpu_fault_hfsr = SCB->HFSR;
+  g_cpu_fault_mmfar = SCB->MMFAR;
+  g_cpu_fault_bfar = SCB->BFAR;
+}
 /* USER CODE END 0 */
 
 /* External variables --------------------------------------------------------*/
@@ -114,7 +127,7 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
-
+  cpu_capture_fault_regs(1U);
   /* USER CODE END HardFault_IRQn 0 */
   while (1)
   {
@@ -129,7 +142,7 @@ void HardFault_Handler(void)
 void MemManage_Handler(void)
 {
   /* USER CODE BEGIN MemoryManagement_IRQn 0 */
-
+  cpu_capture_fault_regs(2U);
   /* USER CODE END MemoryManagement_IRQn 0 */
   while (1)
   {
@@ -144,7 +157,7 @@ void MemManage_Handler(void)
 void BusFault_Handler(void)
 {
   /* USER CODE BEGIN BusFault_IRQn 0 */
-
+  cpu_capture_fault_regs(3U);
   /* USER CODE END BusFault_IRQn 0 */
   while (1)
   {
@@ -159,7 +172,7 @@ void BusFault_Handler(void)
 void UsageFault_Handler(void)
 {
   /* USER CODE BEGIN UsageFault_IRQn 0 */
-
+  cpu_capture_fault_regs(4U);
   /* USER CODE END UsageFault_IRQn 0 */
   while (1)
   {

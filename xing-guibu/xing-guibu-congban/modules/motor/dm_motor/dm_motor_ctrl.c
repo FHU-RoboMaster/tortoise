@@ -232,10 +232,21 @@ bool dm_motor_ensure_enabled(motor_t *motor, uint32_t now_tick,
 
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
+  const bool valid = motor->feedback_valid;
+  const uint32_t last_tick = motor->last_feedback_tick;
   const int state = motor->para.state;
   __set_PRIMASK(primask);
 
-  if (state == DM_MOTOR_STATE_ENABLED) {
+  /* DM4310 为请求-应答协议：仅当反馈新鲜时才信任缓存的 state。
+   * 若电机掉电重启或总线闪断，旧 state==1 已失效，必须重发使能帧唤醒回包，避免永久死锁。 */
+  const uint32_t fresh_window =
+      ((retry_ms > 0U) && (retry_ms < DM_MOTOR_FEEDBACK_FRESH_MS))
+          ? retry_ms
+          : DM_MOTOR_FEEDBACK_FRESH_MS;
+  const bool fb_fresh =
+      valid && time_within_ms(now_tick, last_tick, fresh_window);
+
+  if (fb_fresh && (state == DM_MOTOR_STATE_ENABLED)) {
     return true;
   }
   if (motor->recover_attempted &&
@@ -244,7 +255,7 @@ bool dm_motor_ensure_enabled(motor_t *motor, uint32_t now_tick,
   }
   motor->last_recover_tick = now_tick;
   motor->recover_attempted = true;
-  if (state >= DM_MOTOR_STATE_FAULT_MIN) {
+  if (fb_fresh && (state >= DM_MOTOR_STATE_FAULT_MIN)) {
     (void)dm_motor_clear_err(motor->bus->fdcan, motor);
   } else {
     (void)dm_motor_enable(motor->bus->fdcan, motor);

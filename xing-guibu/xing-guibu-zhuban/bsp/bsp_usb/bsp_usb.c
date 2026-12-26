@@ -160,7 +160,12 @@ err_t STM32USB_Write(STM32USB_t* self, const uint8_t* data, size_t size)
       result = STATE_ERR;
     } else if (cdc->TxState != 0U) {
       if (time_after_ms(now_ms, self->tx_start_tick_, BSP_USB_TX_TIMEOUT_MS)) {
-        /* 主机端未及时取走上一包 IN 数据，刷新 IN 端点并回收 TxState，避免永久挂死 BUSY。 */
+        /* 主机端未及时取走上一包 IN 数据：先 Abort 禁用活跃 IN 端点再 Flush TxFIFO，
+         * 符合 STM32H7 OTG_HS RM0468 时序要求，再回收 TxState 恢复发送。 */
+        if (self->usb_handle_->pData != NULL) {
+          (void)HAL_PCD_EP_Abort((PCD_HandleTypeDef*)self->usb_handle_->pData,
+                                 CDC_IN_EP);
+        }
         (void)USBD_LL_FlushEP(self->usb_handle_, CDC_IN_EP);
         cdc->TxState = 0U;
       } else {

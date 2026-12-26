@@ -411,7 +411,7 @@ err_t dj_motor_get_feedback(const dj_motor_t *motor,
 /**
  * @brief 在线判定：initialized ∧ feedback_valid ∧ 未超时。
  *
- * (now_tick - last_tick) 使用无符号减法，兼容 HAL tick 回绕。
+ * 使用有符号时间差 time_within_ms()，兼容 HAL tick 回绕与 ISR 刚更新时间戳。
  */
 bool dj_motor_is_online(const dj_motor_t *motor, uint32_t now_tick,
                         uint32_t timeout_ticks) {
