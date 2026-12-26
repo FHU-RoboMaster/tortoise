@@ -170,11 +170,18 @@ void Chassis_Mode(void) {
   float follow_wz = 0.0f;
   if (follow) {
     follow_wz = chassis_follow_compute(&command, gimbal_on);
+    if (!isfinite(follow_wz)) {
+      follow_wz = 0.0f;
+    }
   }
 
   float spin_wz = 0.0f;
   if (spin) {
     spin_wz = chassis_spin_compute(command.wz);
+    if (!isfinite(spin_wz)) {
+      spin_wz = 0.0f;
+      PIDReset(&spin_pid);
+    }
   } else {
     PIDReset(&spin_pid);
   }

@@ -172,9 +172,10 @@ static void VisionTask_FillTxFromImu485(vision_tx_data_t *tx_out,
     tx_out->q[3] = imu_snapshot.quaternion[3] * inv_norm;
     *q_source_out = "QUAT";
   } else if (euler_fresh) {
-    Vision_EulerRadToQuat(imu_snapshot.roll * VISION_DEG_TO_RAD,
-                          imu_snapshot.pitch * VISION_DEG_TO_RAD,
-                          imu_snapshot.yaw * VISION_DEG_TO_RAD, tx_out->q);
+    Vision_EulerRadToQuat(
+        imu_snapshot.roll * VISION_DEG_TO_RAD,
+        imu_snapshot.pitch * VISION_DEG_TO_RAD * VISION_IMU_PITCH_SIGN,
+        imu_snapshot.yaw * VISION_DEG_TO_RAD * VISION_IMU_YAW_SIGN, tx_out->q);
     *q_source_out = "EULER";
   }
 

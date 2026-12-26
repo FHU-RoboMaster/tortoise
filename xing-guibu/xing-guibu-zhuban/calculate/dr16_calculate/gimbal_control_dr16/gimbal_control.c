@@ -368,7 +368,7 @@ void Gimbal_Mode(void) {
       small_fb_ok && (fb_small.para.state == DM_MOTOR_STATE_ENABLED);
 
   if (!dm_enabled) {
-    if (big_fb_ok && small_fb_ok) {
+    if (big_fb_ok) {
       big_target = fb_big.para.pos;
     }
     const bool big_en =
@@ -476,8 +476,12 @@ void Gimbal_Mode(void) {
     fold_state_tick = now;
     fold_timeout_logged = false;
   }
-  if ((fold_state != GIMBAL_FOLD_IDLE) && !fold_timeout_logged &&
-      time_after_ms(now, fold_state_tick, FOLD_STATE_TIMEOUT_MS - 1U)) {
+  if (!armed) {
+    /* 未解锁期间折叠时序暂停，同步刷新计时基准，避免上电折叠态待机超过 5s 误报超时。 */
+    fold_state_tick = now;
+    fold_timeout_logged = false;
+  } else if ((fold_state != GIMBAL_FOLD_IDLE) && !fold_timeout_logged &&
+             time_after_ms(now, fold_state_tick, FOLD_STATE_TIMEOUT_MS - 1U)) {
     fold_timeout_logged = true;
     LOG_ERROR("云台计算", "折叠状态 %u 长时间无进展，检查 YAW 回正与电机反馈",
               (unsigned)fold_state);
@@ -504,26 +508,21 @@ void Gimbal_Mode(void) {
 #endif
 
   if (dm_enabled) {
-    if (!big_online) {
-      const float hold_pos = big_fb_ok ? fb_big.para.pos : big_target;
-      (void)dm_motor_set_pos_vel(big_pitch, hold_pos, BIG_FOLD_SPEED_RAD_S);
+    if (!rc_ok || !armed) {
+      big_target = fb_big.para.pos;
     } else {
-      if (!rc_ok || !armed) {
-        big_target = fb_big.para.pos;
+      const float big_goal =
+          fold_goal ? BIG_FOLD_POS_RAD : BIG_UPRIGHT_POS_RAD;
+      const float step = BIG_FOLD_SPEED_RAD_S * GIMBAL_DT_S;
+      if (big_goal > (big_target + step)) {
+        big_target += step;
+      } else if (big_goal < (big_target - step)) {
+        big_target -= step;
       } else {
-        const float big_goal =
-            fold_goal ? BIG_FOLD_POS_RAD : BIG_UPRIGHT_POS_RAD;
-        const float step = BIG_FOLD_SPEED_RAD_S * GIMBAL_DT_S;
-        if (big_goal > (big_target + step)) {
-          big_target += step;
-        } else if (big_goal < (big_target - step)) {
-          big_target -= step;
-        } else {
-          big_target = big_goal;
-        }
+        big_target = big_goal;
       }
-      (void)dm_motor_set_pos_vel(big_pitch, big_target, BIG_FOLD_SPEED_RAD_S);
     }
+    (void)dm_motor_set_pos_vel(big_pitch, big_target, BIG_FOLD_SPEED_RAD_S);
   }
 
   const bool normal_ready =
