@@ -18,8 +18,9 @@ extern "C" {
 #define DEG_PER_RAD (57.29577951308232f)
 
 // PI定义
+#define PROCESS_PI_F 3.14159265358979323846f
 #ifndef M_PI
-#define M_PI 3.14159265358979323846f
+#define M_PI 3.14159265358979323846
 #endif
 
 // 2PI定义
@@ -125,7 +126,7 @@ extern "C" {
 /**
  * @brief 限制范围在-PI到PI
  */
-#define CONSTRAIN_PI(x) CONSTRAIN((x), -M_PI, M_PI)
+#define CONSTRAIN_PI(x) CONSTRAIN((x), -PROCESS_PI_F, PROCESS_PI_F)
 
 /**
  * @brief 死区宏，返回0如果绝对值小于阈值
@@ -173,7 +174,7 @@ extern "C" {
 /**
  * @brief 线性插值（限制t在0-1）
  */
-#define LERP_CLAMP(a, b, t) ((a) + ((b) - (a)) * CONSTRAIN_01(t))
+#define LERP_CLAMP(a, b, t) LERP((a), (b), CONSTRAIN_01(t))
 
 // 数组元素数量
 #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
@@ -361,8 +362,8 @@ extern "C" {
 // 弹出栈
 #define POP_STACK(ptr, size, idx) ((idx) > 0 ? (ptr)[--(idx)] : 0)
 
-// 获取结构体成员偏移量
-#define OFFSET_OF(type, member) ((size_t)&(((type*)0)->member))
+// 获取结构体成员偏移量（使用编译器内建避免空指针解引用 UB）
+#define OFFSET_OF(type, member) __builtin_offsetof(type, member)
 
 // // 获取包含某成员的结构体指针
 // #define CONTAINER_OF(ptr, type, member)

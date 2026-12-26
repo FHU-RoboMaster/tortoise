@@ -152,6 +152,12 @@ float PIDCalculate(PIDInstance* pid, float target, float actual) {
   pid->Measure = actual;
   pid->Ref = target;
   pid->Err = pid->Ref - pid->Measure;
+  if (pid->HasLastSample == 0U) {
+    /* 首拍对齐历史值，避免刚初始化或复位后接入运动电机产生微分冲击。 */
+    pid->Last_Measure = pid->Measure;
+    pid->Last_Err = pid->Err;
+    pid->HasLastSample = 1U;
+  }
 
   if (fabsf(pid->Err) > pid->DeadBand) {
     pid->Pout = pid->Kp * pid->Err;
@@ -231,5 +237,6 @@ void PIDReset(PIDInstance* pid) {
   pid->ERRORHandler.ERRORCount = 0U;
   pid->ERRORHandler.ERRORType = PID_ERROR_NONE;
   pid->dt = 0.0f;
+  pid->HasLastSample = 0U;
   (void)DWT_GetDeltaT(&pid->DWT_CNT);
 }

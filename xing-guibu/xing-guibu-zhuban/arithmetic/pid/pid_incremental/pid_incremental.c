@@ -153,16 +153,34 @@ float PID_Calculate_jie(PIDInstance_jie* pid, float target, float actual) {
   }
 #endif
 
-  pid->Last_actual_pre = pid->Last_actual;
-  pid->Last_actual = pid->actual;
-  pid->Last_target = pid->target;
+  const float new_err = target - actual;
+  if (pid->SampleCount == 0U) {
+    /* 首拍对齐历史值，避免刚初始化或复位后接入产生比例/微分/前馈尖峰。 */
+    pid->actual = actual;
+    pid->Last_actual = actual;
+    pid->Last_actual_pre = actual;
+    pid->target = target;
+    pid->Last_target = target;
+    pid->Err = new_err;
+    pid->Last_Err = new_err;
+    pid->Err_Pre = new_err;
+    pid->SampleCount = 1U;
+  } else {
+    pid->Last_actual_pre =
+        (pid->SampleCount == 1U) ? pid->actual : pid->Last_actual;
+    pid->Last_actual = pid->actual;
+    pid->Last_target = pid->target;
 
-  pid->actual = actual;
-  pid->target = target;
+    pid->actual = actual;
+    pid->target = target;
 
-  pid->Err_Pre = pid->Last_Err;
-  pid->Last_Err = pid->Err;
-  pid->Err = pid->target - pid->actual;
+    pid->Err_Pre = (pid->SampleCount == 1U) ? pid->Err : pid->Last_Err;
+    pid->Last_Err = pid->Err;
+    pid->Err = new_err;
+    if (pid->SampleCount < 2U) {
+      pid->SampleCount = 2U;
+    }
+  }
 
   if (fabsf(pid->Err) <= pid->DeadBand) {
     pid->Output_Inc = 0.0f;
@@ -262,6 +280,7 @@ void PID_Reset_jie(PIDInstance_jie* pid) {
   pid->Output_Inc = 0.0f;
   pid->Last_Output = 0.0f;
   pid->Last_Dout = 0.0f;
+  pid->SampleCount = 0U;
 
 #ifdef USE_TIME
   (void)DWT_GetDeltaT(&pid->DWT_CNT);

@@ -87,6 +87,7 @@ typedef struct {
   float Last_Output; /* 上一次输出值 */
   float Last_Dout;   /* 上一次微分输出（用于不完全微分滤波） */
   float Output_Inc_max;
+  uint8_t SampleCount; /* 已采集样本数（0/1/2），用于消除复位后前两拍微分冲击 */
 } PIDInstance_jie;
 
 /**

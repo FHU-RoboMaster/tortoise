@@ -90,6 +90,7 @@ typedef struct {
 
   uint32_t DWT_CNT;
   float dt;
+  uint8_t HasLastSample;
 
   PID_ErrorHandler_t ERRORHandler;
 } PIDInstance;

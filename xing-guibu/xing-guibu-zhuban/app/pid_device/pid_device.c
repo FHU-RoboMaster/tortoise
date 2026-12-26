@@ -161,6 +161,11 @@ err_t pid_device_control_speed(pid_device_t* device, float target_rpm,
                            feedforward);
     return result;
   }
+  if (!feedback.valid) {
+    pid_device_log_failure(device, "等待首次反馈", false, STATE_ERR,
+                           target_rpm, feedforward);
+    return STATE_ERR;
+  }
   pid_device_clear_fault(device, false);
 
   const float output = device->calculate(device->speed_pid, target_rpm,
